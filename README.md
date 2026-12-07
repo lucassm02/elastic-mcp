@@ -1,14 +1,14 @@
-# Elastic Code Mode
+# Elastic MCP
 
 Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 13 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
-Elastic Code Mode runs on Windows and Linux with Node.js 22 or later. Clone the repository and run the setup commands from the project root in PowerShell 7+ on Windows or Bash on Linux.
+Elastic MCP runs on Windows and Linux with Node.js 22 or later. Clone the repository and run the setup commands from the project root in PowerShell 7+ on Windows or Bash on Linux.
 
 ```powershell
-git clone https://github.com/lucassm02/elastic-code-mode.git
-cd elastic-code-mode
+git clone https://github.com/lucassm02/elastic-mcp.git
+cd elastic-mcp
 ```
 
 1. Run `node --version` in the environment that will run the MCP server. The server uses Node.js built-in modules.
@@ -17,7 +17,7 @@ cd elastic-code-mode
 
 ## Configure the connection
 
-Create `.elastic-code-mode.json` in the home directory of the user running the server. On Windows the default path is `%USERPROFILE%\.elastic-code-mode.json`. On Linux it is `$HOME/.elastic-code-mode.json`. A server running inside WSL uses the Linux user's home directory. The server reads the file at startup. Use URLs reachable from that environment and include any reverse proxy path prefix.
+Create `.elastic-mcp.json` in the home directory of the user running the server. On Windows the default path is `%USERPROFILE%\.elastic-mcp.json`. On Linux it is `$HOME/.elastic-mcp.json`. A server running inside WSL uses the Linux user's home directory. The server reads the file at startup. Use URLs reachable from that environment and include any reverse proxy path prefix.
 
 ```json
 {
@@ -30,17 +30,17 @@ Create `.elastic-code-mode.json` in the home directory of the user running the s
 }
 ```
 
-On Windows, edit the file with `notepad.exe (Join-Path $HOME '.elastic-code-mode.json')`. On Linux, create the file with owner-only permissions before adding credentials, then open it in your editor:
+On Windows, edit the file with `notepad.exe (Join-Path $HOME '.elastic-mcp.json')`. On Linux, create the file with owner-only permissions before adding credentials, then open it in your editor:
 
 ```bash
-touch "$HOME/.elastic-code-mode.json"
-chmod 600 "$HOME/.elastic-code-mode.json"
-vi "$HOME/.elastic-code-mode.json"
+touch "$HOME/.elastic-mcp.json"
+chmod 600 "$HOME/.elastic-mcp.json"
+vi "$HOME/.elastic-mcp.json"
 ```
 
 Save the file as UTF-8 JSON and restart the client after changing it. Use the `encoded` API key value supplied by Elastic. The server adds the authentication prefix.
 
-The file stores credentials in plain text. Restrict access to your user account. You can also set the properties as environment variables for the MCP process or point `ELASTIC_CODE_MODE_CONFIG` at another file. For basic authentication, replace the relevant API key with `ELASTICSEARCH_USER` and `ELASTICSEARCH_PASSWORD` or `KIBANA_USER` and `KIBANA_PASSWORD`. For a private certificate authority, set `NODE_EXTRA_CA_CERTS` in the Node.js environment before startup.
+The file stores credentials in plain text. Restrict access to your user account. You can also set the properties as environment variables for the MCP process or point `ELASTIC_MCP_CONFIG` at another file. For basic authentication, replace the relevant API key with `ELASTICSEARCH_USER` and `ELASTICSEARCH_PASSWORD` or `KIBANA_USER` and `KIBANA_PASSWORD`. For a private certificate authority, set `NODE_EXTRA_CA_CERTS` in the Node.js environment before startup.
 
 Grant `read` and `view_index_metadata` on the indices you want to inspect. Cluster inspection and CAT indices may require `monitor` privileges on the cluster and indices. Kibana access depends on the space and resource privileges. Set `APM_INDICES` to include your deployment’s data streams and aliases, including application logs correlated by `trace.id`.
 
@@ -62,7 +62,7 @@ Add the following properties to your existing configuration file or set them as 
 | `KIBANA_WRITE_ACCESS` | `read` (default), `rules`, `dashboards`, or `all` (both authoring tools). The named setting only activates operations in this client. Kibana must separately authorize the identity in the target space. |
 | `DISPLAY_TIME_ZONE` | Persistent MCP display preference. Defaults to `UTC`. Use `BRT` or `America/Sao_Paulo` for Brasília time, or supply another IANA zone. |
 
-Ask **“Show timestamps in BRT for this session”** or **“Save BRT as my default time zone across sessions.”** The second request uses `setTimeZone` with `scope: "profile"` and stores the preference in `.elastic-code-mode-timezone.json` in the current user's home directory. Use the same command with UTC to switch back. For a single response pass `timeZone: "BRT"`. Precedence is per-call override, session preference, saved user preference, configuration, then UTC. Each successful tool response includes its display zone. For example, `2026-11-27T01:48:54.216Z` displays as `2026-11-26T22:48:54.216-03:00` in São Paulo. Query bounds, sort keys, cursors, rule parameters and editable saved object attributes retain their original values. Raw JavaScript client calls return source values. Use `displayResult(value, resolveZone("BRT"))` from `time-display.mjs` for a localized JavaScript presentation.
+Ask **“Show timestamps in BRT for this session”** or **“Save BRT as my default time zone across sessions.”** The second request uses `setTimeZone` with `scope: "profile"` and stores the preference in `.elastic-mcp-timezone.json` in the current user's home directory. Use the same command with UTC to switch back. For a single response pass `timeZone: "BRT"`. Precedence is per-call override, session preference, saved user preference, configuration, then UTC. Each successful tool response includes its display zone. For example, `2026-11-27T01:48:54.216Z` displays as `2026-11-26T22:48:54.216-03:00` in São Paulo. Query bounds, sort keys, cursors, rule parameters and editable saved object attributes retain their original values. Raw JavaScript client calls return source values. Use `displayResult(value, resolveZone("BRT"))` from `time-display.mjs` for a localized JavaScript presentation.
 
 ## Register with Codex
 
@@ -71,15 +71,15 @@ From the project root, register the server, check the script path, and open a ne
 **Windows (PowerShell)**
 
 ```powershell
-codex mcp add elastic-code-mode -- (Get-Command node.exe).Source (Resolve-Path ./server.mjs).Path
-codex mcp get elastic-code-mode
+codex mcp add elastic-mcp -- (Get-Command node.exe).Source (Resolve-Path ./server.mjs).Path
+codex mcp get elastic-mcp
 ```
 
 **Linux (Bash)**
 
 ```bash
-codex mcp add elastic-code-mode -- "$(node -p 'process.execPath')" "$PWD/server.mjs"
-codex mcp get elastic-code-mode
+codex mcp add elastic-mcp -- "$(node -p 'process.execPath')" "$PWD/server.mjs"
+codex mcp get elastic-mcp
 ```
 
 ## Register with Claude Code
@@ -92,18 +92,18 @@ Run the commands for your operating system from the project root. User scope mak
 claude --version
 $elasticServer = (Resolve-Path ./server.mjs).Path
 $elasticNode = (Get-Command node.exe).Source
-claude mcp add --transport stdio --scope user elastic-code-mode -- $elasticNode $elasticServer
-claude mcp get elastic-code-mode
+claude mcp add --transport stdio --scope user elastic-mcp -- $elasticNode $elasticServer
+claude mcp get elastic-mcp
 ```
 
 **Linux (Bash)**
 
 ```bash
-claude mcp add --transport stdio --scope user elastic-code-mode -- "$(node -p 'process.execPath')" "$PWD/server.mjs"
-claude mcp get elastic-code-mode
+claude mcp add --transport stdio --scope user elastic-mcp -- "$(node -p 'process.execPath')" "$PWD/server.mjs"
+claude mcp get elastic-mcp
 ```
 
-Start `claude` in your project and open `/mcp` to check the connection. Ask **“Use elastic-code-mode to list the data views in my Kibana space and check Elasticsearch cluster health.”** These two requests exercise each service independently. To remove the Claude Code registration, run `claude mcp remove --scope user elastic-code-mode`. [Claude Code MCP reference](https://code.claude.com/docs/en/mcp)
+Start `claude` in your project and open `/mcp` to check the connection. Ask **“Use elastic-mcp to list the data views in my Kibana space and check Elasticsearch cluster health.”** These two requests exercise each service independently. To remove the Claude Code registration, run `claude mcp remove --scope user elastic-mcp`. [Claude Code MCP reference](https://code.claude.com/docs/en/mcp)
 
 ## Investigate a slow request
 
@@ -212,7 +212,7 @@ Use `manageRule` with `operation: "enable"` or `"disable"`, the same ID and spac
 
 `tracePage` preserves the returned documents and sorts by timestamp with a point-in-time (PIT) tiebreaker. Resubmit the cursor with the same ID, kind, and index until `cursor: null`. If you stop early, pass `pit` to `closeCursor`. The cursor expires after two minutes of inactivity. Restart the read if it expires. The results cover retained, visible documents in the selected indices. Cross-service correlation uses `trace.id`.
 
-## Code Mode in JavaScript
+## Use from JavaScript
 
 Save this example as `summary.mjs` next to `elastic.mjs`, or adjust the import path. Run `node ./summary.mjs YOUR_TRACE_ID`. The generator reads every page and releases the snapshot when iteration ends. This example counts events by service without printing every document.
 
@@ -345,10 +345,10 @@ node ./tests/test-elastic.mjs
 | Connection or certificate failure | Check the VPN, host, port, proxy prefix, and CA. The server accepts remote HTTPS and loopback HTTP. |
 | Documents are returned but there are no spans | Inspect `_source` with `tracePage`. Check `processor.event`, APM index patterns, and `transaction.sampled`. Use `search` with the actual field names for custom schemas. |
 | A transaction query returns a missing parent | Repeat the lookup by `trace.id` to include the calling service. Check index coverage and retention if the parent is still missing. |
-| Claude Code cannot find the server | Run `claude mcp get elastic-code-mode` as the same user. Verify the Node.js and script paths, then inspect the connection in `/mcp`. |
+| Claude Code cannot find the server | Run `claude mcp get elastic-mcp` as the same user. Verify the Node.js and script paths, then inspect the connection in `/mcp`. |
 
-## Migrate from Elastic Reader
+## Migrate from earlier names
 
-Register `elastic-code-mode` in your client and verify the connection. If the old registration is still present, run `codex mcp remove elastic-reader` or `claude mcp remove --scope user elastic-reader` in the corresponding client.
+The project was previously named Elastic Code Mode and, before that, Elastic Reader. Register `elastic-mcp` in your client and verify the connection. Then remove the old registration in the corresponding client, for example `codex mcp remove elastic-code-mode` or `claude mcp remove --scope user elastic-code-mode` (use `elastic-reader` for the oldest name).
 
-For an explicit configuration path, the server checks `ELASTIC_CODE_MODE_CONFIG` first and then the legacy `ELASTIC_READER_CONFIG`. Otherwise, it uses `.elastic-code-mode.json` in your user profile and falls back to `.elastic-reader.json`. Rename the configuration file in your profile to adopt the new name.
+For an explicit configuration path, the server checks `ELASTIC_MCP_CONFIG` first, then the legacy `ELASTIC_CODE_MODE_CONFIG` and `ELASTIC_READER_CONFIG`. Otherwise, it uses `.elastic-mcp.json` in your user profile and falls back to `.elastic-code-mode.json` and then `.elastic-reader.json`. A saved display time zone in `.elastic-code-mode-timezone.json` is still read until you save a new one, which is written to `.elastic-mcp-timezone.json`. Rename the files in your profile to adopt the new name.

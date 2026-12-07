@@ -5,10 +5,13 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync, writeFileSync, renameSync, rmSync} from 'node:fs';
 
 let sessionZone;
-const preferenceFile = join(homedir(), '.elastic-code-mode-timezone.json');
+const preferenceFile = join(homedir(), '.elastic-mcp-timezone.json');
+const legacyPreferenceFile = join(homedir(), '.elastic-code-mode-timezone.json');
 function profileZone() {
-  try { return JSON.parse(readFileSync(preferenceFile,'utf8')).timeZone; }
-  catch (err) { if (err.code !== 'ENOENT') throw err; }
+  for (const path of [preferenceFile, legacyPreferenceFile]) {
+    try { return JSON.parse(readFileSync(path,'utf8')).timeZone; }
+    catch (err) { if (err.code !== 'ENOENT') throw err; }
+  }
 }
 const stamp = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})/g;
 const exact = new RegExp('^(?:'+stamp.source+')$');

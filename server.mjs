@@ -47,7 +47,7 @@ async function dispatch(req) {
     case 'initialize': {
       const versions = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
       const requested = req.params?.protocolVersion;
-      return {protocolVersion:versions.includes(requested) ? requested : versions[0],capabilities:{tools:{}},serverInfo:{name:'elastic-code-mode',version:'1.2.0'}};
+      return {protocolVersion:versions.includes(requested) ? requested : versions[0],capabilities:{tools:{}},serverInfo:{name:'elastic-mcp',version:'1.2.0'}};
     }
     case 'ping': return {};
     case 'tools/list': return {tools:catalog};

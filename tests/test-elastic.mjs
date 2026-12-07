@@ -156,6 +156,6 @@ try {
 } finally {
   server.stdin.end();
   mock.close();
-  rmSync(join(testHome,'.elastic-code-mode-timezone.json'),{force:true});
+  rmSync(join(testHome,'.elastic-mcp-timezone.json'),{force:true});
   rmdirSync(testHome);
 }

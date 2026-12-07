@@ -3,10 +3,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // The configuration file lives outside the package. Environment variables take precedence.
-const defaultFile = join(homedir(), '.elastic-code-mode.json');
-const legacyFile = join(homedir(), '.elastic-reader.json');
-const file = process.env.ELASTIC_CODE_MODE_CONFIG || process.env.ELASTIC_READER_CONFIG ||
-  (existsSync(defaultFile) ? defaultFile : legacyFile);
+const defaultFile = join(homedir(), '.elastic-mcp.json');
+const legacyFiles = ['.elastic-code-mode.json', '.elastic-reader.json'].map(name => join(homedir(), name));
+const file = process.env.ELASTIC_MCP_CONFIG || process.env.ELASTIC_CODE_MODE_CONFIG || process.env.ELASTIC_READER_CONFIG ||
+  [defaultFile, ...legacyFiles].find(existsSync) || defaultFile;
 const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
 const setting = name => process.env[name] ?? settings[name];
 const defaultIndices = () => setting('APM_INDICES') || 'traces-apm*,apm-*,logs-*';
@@ -27,7 +27,7 @@ async function request(service, method, path, body) {
     throw Error('Use HTTPS para conexões remotas.');
   }
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-  if (service === 'KIBANA' && method !== 'GET') headers['kbn-xsrf'] = 'elastic-code-mode';
+  if (service === 'KIBANA' && method !== 'GET') headers['kbn-xsrf'] = 'elastic-mcp';
   const key = setting(service + '_API_KEY');
   const user = setting(service + '_USER');
   const password = setting(service + '_PASSWORD');
