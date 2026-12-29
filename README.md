@@ -37,7 +37,7 @@ Each entry under `connections` is one cluster. Add another with `node setup.mjs 
 
 ```json
 {
-  "defaultConnection": "prod",
+  "activeConnection": "prod",
   "DISPLAY_TIME_ZONE": "UTC",
   "connections": {
     "prod": {
@@ -55,17 +55,17 @@ Each entry under `connections` is one cluster. Add another with `node setup.mjs 
 }
 ```
 
-Every tool that reaches a cluster accepts `connection`, and each response names the one it used. Ask “List my connections” or “Compare the error count of the last hour in prod and staging.” Calls without `connection` use `ELASTIC_MCP_CONNECTION`, then `defaultConnection`, then the only entry. Cursors stay bound to the connection that created them. Each call reads one cluster, so compare clusters by running the query on each.
+One connection is active at a time, and `activeConnection` in the file says which. Every tool uses it, for reads and writes, and each response names it. To change it, run `node setup.mjs use staging` or edit `activeConnection`. The change applies to the next call in every open session. A file with several connections and no `activeConnection` is refused. Cursors stay bound to the connection that created them, so restart a paginated read after switching. To compare clusters, run the query, switch, and run it again.
 
 | Command | What it does |
 | --- | --- |
-| `node setup.mjs add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. |
+| `node setup.mjs add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. Changing a URL discards the credentials saved for it. |
 | `node setup.mjs init [name]` | Add a connection with empty values. |
 | `node setup.mjs import <name> <file>` | Add an existing single-connection JSON file, such as a backup or a copy for another cluster. |
-| `node setup.mjs list` | Show connections without credentials. |
-| `node setup.mjs use <name>` | Change the default. |
+| `node setup.mjs list` | Show connections without credentials. `*` marks the active one. |
+| `node setup.mjs use <name>` | Make a connection active. |
 | `node setup.mjs test [name]` | Check authentication against Elasticsearch and Kibana. |
-| `node setup.mjs remove <name>` | Delete a connection. |
+| `node setup.mjs remove <name>` | Delete a connection. Activate another before removing the active one. |
 
 A file without `connections`, with the properties at the top level, keeps working as a single connection named `default`. Adding a second connection converts it and preserves its values.
 
@@ -171,7 +171,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 
 | Tool | Purpose and arguments |
 | --- | --- |
-| `listConnections` | List configured clusters with URLs, space and write access, without credentials. Other cluster tools accept `connection`. |
+| `listConnections` | List configured clusters with URLs, space and write access, without credentials, and show which is active. |
 | `setTimeZone` | Set `timeZone` for this session or save it across restarts with `scope: "profile"`. |
 | `manageRule` | Create, update, enable, or disable an alert rule in the selected space. |
 | `manageDashboard` | Create a dashboard with library or inline panels, or update its saved object attributes using the current version. |
@@ -263,7 +263,7 @@ To print the three longest spans without the full sequence, run this command in 
 node --input-type=module -e "import { analyzeTrace } from './elastic.mjs'; const r = await analyzeTrace({id:process.argv[1],top:3,limit:0}); console.table(r.slowestSpans);" YOUR_TRACE_ID
 ```
 
-To query a named connection from JavaScript, wrap the call: `await withConnection('staging', () => search({index: 'logs-*', body: {size: 1}}))`. Import `withConnection` from `config.mjs`.
+To query a connection other than the active one from JavaScript, wrap the call: `await withConnection('staging', () => search({index: 'logs-*', body: {size: 1}}))`. Import `withConnection` from `config.mjs`.
 
 ## Advanced investigations
 

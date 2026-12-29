@@ -21,13 +21,19 @@ const investigationInputs = {
   maxDocs:integer,maxPages:integer,maxSeconds:integer
 };
 const timeZone = {type:'string',description:'Response display zone: UTC, BRT (America/Sao_Paulo), or an IANA identifier.'};
-const connection = {type:'string',description:'Name of the configured cluster connection. Defaults to the default connection. See listConnections.'};
 const local = new Set(['setTimeZone','listConnections']);
+// Tools always use the active connection. A request that names another one must not run silently on it.
+function rejectOtherConnection(requested) {
+  const active = activeConnection();
+  if (requested != null && requested !== active) {
+    throw Error('The active connection is "'+active+'", not "'+requested+'". Change activeConnection with: node setup.mjs use <name>');
+  }
+}
 function tool(name, description, properties, required = [], readOnlyHint = true) {
-  return {name, description, inputSchema:{type:'object',properties:{timeZone,...(!local.has(name) && {connection}),...properties},required,additionalProperties:false},annotations:{readOnlyHint}};
+  return {name, description, inputSchema:{type:'object',properties:{timeZone,...properties},required,additionalProperties:false},annotations:{readOnlyHint}};
 }
 const catalog = [
-  tool('listConnections','List the configured cluster connections with their URLs, Kibana space and write access. Credentials are never returned. Use before comparing clusters or writing to a non-default one.',{}),
+  tool('listConnections','List the configured cluster connections with their URLs, Kibana space and write access. Credentials are never returned. Every other tool uses the one marked active, which the user sets in the configuration file.',{}),
   tool('setTimeZone','Change the display time zone for this session, or use scope=profile to save the user default across restarts.',{timeZone,scope:oneOf('session','profile')},['timeZone'],false),
   tool('manageRule','Create or update a Kibana alert rule with a native rule body, or enable/disable it by ID. space overrides KIBANA_SPACE. Actions on enabled rules may notify configured connectors.',{
     operation:oneOf('create','update','enable','disable'),space:string,id:string,body:{type:'object'}},['operation'],false),
@@ -51,7 +57,7 @@ async function dispatch(req) {
     case 'initialize': {
       const versions = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
       const requested = req.params?.protocolVersion;
-      return {protocolVersion:versions.includes(requested) ? requested : versions[0],capabilities:{tools:{}},serverInfo:{name:'elastic-mcp',version:'1.2.0'}};
+      return {protocolVersion:versions.includes(requested) ? requested : versions[0],capabilities:{tools:{}},serverInfo:{name:'elastic-mcp',version:'1.3.0'}};
     }
     case 'ping': return {};
     case 'tools/list': return {tools:catalog};
@@ -61,14 +67,20 @@ async function dispatch(req) {
       const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
-        const data=await handler(args);
+        let data;
+        try { data=await handler(args); }
+        catch (err) {
+          if (local.has(name)) throw err;
+          throw Error(err.message.trim()+'\nConnection: '+activeConnection()+'.');
+        }
         const response=resultText(displayResult(data,zone));
         const used=local.has(name) ? '' : 'Connection: '+activeConnection()+'. ';
         response.content.push({type:'text',text:used+'Display time zone: '+zone+'. Raw cursors, sort keys, queries and editable object definitions retain their source values.'});
         return response;
       };
       try {
-        return await (local.has(name) ? run() : withConnection(args.connection ?? args.cursor?.connection, run));
+        if (local.has(name)) return await run();
+        return await withConnection(undefined, () => { rejectOtherConnection(args.connection); return run(); });
       }
       catch (err) { return resultText(err.message,true); }
     }

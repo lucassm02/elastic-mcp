@@ -48,7 +48,6 @@ const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const testHome=mkdtempSync(join(tmpdir(),'elastic-time-test-'));
 // The user's configuration file must never reach a test, including the modules imported in this process.
 process.env.ELASTIC_MCP_CONFIG=join(testHome,'no-config.json');
-delete process.env.ELASTIC_MCP_CONNECTION;
 const env={...process.env,HOME:testHome,USERPROFILE:testHome,ELASTICSEARCH_URL:url,KIBANA_URL:url,ELASTICSEARCH_API_KEY:'mock-es',KIBANA_API_KEY:'mock-kb',KIBANA_SPACE:'team',KIBANA_WRITE_ACCESS:'all',DISPLAY_TIME_ZONE:'UTC'};
 const server = spawn(process.execPath,[serverPath],{env});
 const lines = createInterface({input:server.stdout})[Symbol.asyncIterator]();

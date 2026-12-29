@@ -8,7 +8,6 @@ import {waterfall} from '../waterfall.mjs';
 import {dependencies} from '../dependencies.mjs';
 // The user's configuration file must never reach a test.
 process.env.ELASTIC_MCP_CONFIG=fileURLToPath(new URL('no-config.json', import.meta.url));
-delete process.env.ELASTIC_MCP_CONNECTION;
 process.env.ELASTICSEARCH_URL='http://localhost:9200';
 const t=Date.parse('2026-11-26T12:00:00Z');
 const hits=[];

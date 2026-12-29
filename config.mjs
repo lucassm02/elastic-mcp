@@ -24,23 +24,27 @@ export function readConfig(file = configPath()) {
       !Object.entries(config.connections).every(([name, value]) => namePattern.test(name) && isObject(value)))) {
     throw Error('"connections" in ' + file + ' must map names (letters, digits, _ and -) to objects.');
   }
-  return config;
+  // Files written before activeConnection existed used defaultConnection.
+  const {defaultConnection, ...current} = config;
+  if (defaultConnection !== undefined) current.activeConnection ??= defaultConnection;
+  return current;
 }
 
 // A file without "connections" is a single connection named "default".
 export const connectionNames = config => config.connections ? Object.keys(config.connections) : ['default'];
-export function defaultName(config) {
+// Exactly one connection is active, and the file says which. Every tool uses it.
+export function activeName(config) {
   const names = connectionNames(config);
-  return process.env.ELASTIC_MCP_CONNECTION || config.defaultConnection || (names.length === 1 ? names[0] : undefined);
+  return (config.connections && config.activeConnection) || (names.length === 1 ? names[0] : undefined);
 }
 
 function select(requested) {
   const config = readConfig();
   const names = connectionNames(config);
-  const name = requested ?? defaultName(config);
+  const name = requested ?? activeName(config);
   if (!names.includes(name)) {
     const available = names.join(', ') || 'none';
-    throw Error(name === undefined ? 'Choose a connection or set defaultConnection. Available: ' + available
+    throw Error(name === undefined ? 'No active connection. Set activeConnection in ' + configPath() + '. Available: ' + available
       : 'Unknown connection "' + name + '". Available: ' + available);
   }
   return {name, config};
@@ -79,14 +83,14 @@ export function serviceUrl(value) {
 // Never returns credentials.
 export function listConnections() {
   const config = readConfig();
-  const fallback = defaultName(config);
+  const active = activeName(config);
   const publicUrl = value => {
     try { const url = new URL(value); return url.origin + url.pathname.replace(/\/$/, ''); }
     catch { return null; }
   };
   return {file:configPath(), connections:connectionNames(config).map(name => {
     const get = key => lookup({name, config}, key);
-    return {name, default:name === fallback, elasticsearchUrl:publicUrl(get('ELASTICSEARCH_URL')), kibanaUrl:publicUrl(get('KIBANA_URL')),
+    return {name, active:name === active, elasticsearchUrl:publicUrl(get('ELASTICSEARCH_URL')), kibanaUrl:publicUrl(get('KIBANA_URL')),
       space:get('KIBANA_SPACE') || 'default', writeAccess:get('KIBANA_WRITE_ACCESS') ?? 'read'};
   })};
 }

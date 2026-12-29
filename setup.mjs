@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
-import { configPath, readConfig, connectionNames, defaultName, namePattern, serviceUrl, withConnection, listConnections } from './config.mjs';
+import { configPath, readConfig, connectionNames, activeName, namePattern, serviceUrl, withConnection, listConnections } from './config.mjs';
 import { es, kibana } from './elastic.mjs';
 
 const usage = `Usage: node setup.mjs [command]
@@ -13,13 +13,15 @@ const usage = `Usage: node setup.mjs [command]
   init [name]          Create the entry with empty values, to fill in with an editor
   import <name> <file> Add a single-connection JSON file as a named connection
   list                 Show connections without credentials
-  use <name>           Change the default connection
+  use <name>           Make this the active connection, the one every tool uses
   test [name]          Check authentication against Elasticsearch and Kibana
   remove <name>        Delete a connection`;
 
 const file = configPath();
 
-function save(config) {
+function save({activeConnection, ...rest}) {
+  // The active connection goes first, where it is easy to see.
+  const config = {...(activeConnection && {activeConnection}), ...rest};
   mkdirSync(dirname(file), {recursive:true});
   const target = existsSync(file) ? realpathSync(file) : file;
   const tmp = target + '.' + randomUUID();
@@ -41,15 +43,21 @@ function existingName(config, name) {
 // Turns a single-connection file into named connections, keeping its values under currentName.
 function named(config, currentName = 'default') {
   if (config.connections) return config;
-  const {DISPLAY_TIME_ZONE, defaultConnection, ...values} = config;
+  const {DISPLAY_TIME_ZONE, activeConnection, ...values} = config;
   const has = Object.keys(values).length > 0;
-  return {...(has && {defaultConnection:currentName}), ...(DISPLAY_TIME_ZONE && {DISPLAY_TIME_ZONE}),
+  return {...(has && {activeConnection:currentName}), ...(DISPLAY_TIME_ZONE && {DISPLAY_TIME_ZONE}),
     connections:has ? {[currentName]:values} : {}};
 }
 function put(config, name, values) {
+  const active = activeName(config);
   config.connections[name] = values;
-  config.defaultConnection ??= name;
+  config.activeConnection = Object.hasOwn(config.connections, active ?? '') ? active : name;
   return config;
+}
+
+function sameUrl(a, b) {
+  try { return new URL(a).href.replace(/\/$/, '') === new URL(b).href.replace(/\/$/, ''); }
+  catch { return a === b; }
 }
 
 function terminal() {
@@ -97,7 +105,7 @@ async function add(requested) {
   try {
     console.log('Configuration file: ' + file);
     const name = requested ? checkName(requested)
-      : await askValid('Connection name', {current:defaultName(config) ?? 'default'}, checkName);
+      : await askValid('Connection name', {current:activeName(config) ?? 'default'}, checkName);
     if (!config.connections && Object.keys(config).length) {
       const current = await askValid('Name for the connection already in this file', {current:'default'}, checkName);
       config = named(config, current);
@@ -109,8 +117,15 @@ async function add(requested) {
     for (const service of ['ELASTICSEARCH', 'KIBANA']) {
       const label = service === 'KIBANA' ? 'Kibana' : 'Elasticsearch';
       const optional = service === 'KIBANA' ? ' (empty to skip)' : '';
+      const previousUrl = values[service + '_URL'];
       set(service + '_URL', await askValid(label + ' URL' + optional, {current:values[service + '_URL']},
         value => { if (value || service === 'ELASTICSEARCH') serviceUrl(value); }));
+      // Saved credentials belong to the previous address and must not reach another one.
+      if (previousUrl && !sameUrl(previousUrl, values[service + '_URL'])) {
+        const saved = ['_API_KEY', '_USER', '_PASSWORD'].map(suffix => service + suffix).filter(key => values[key]);
+        for (const key of saved) delete values[key];
+        if (saved.length) console.log(label + ' URL changed. Enter its credentials again.');
+      }
       if (!values[service + '_URL']) continue;
       set(service + '_API_KEY', await ask(label + ' API key (empty to use user and password)', {secret:true, current:values[service + '_API_KEY']}));
       if (values[service + '_API_KEY']) {
@@ -130,12 +145,12 @@ async function add(requested) {
     set('APM_INDICES', await ask('APM indices (empty for traces-apm*,apm-*,logs-*)', {current:values.APM_INDICES}));
 
     put(config, name, values);
-    if (config.defaultConnection !== name &&
-        /^y(es)?$/i.test(await ask('Make "' + name + '" the default? Current default is "' + config.defaultConnection + '" (y/N)'))) {
-      config.defaultConnection = name;
+    if (config.activeConnection !== name &&
+        /^y(es)?$/i.test(await ask('Make "' + name + '" active? The active connection is "' + config.activeConnection + '" (y/N)'))) {
+      config.activeConnection = name;
     }
     save(config);
-    console.log('Saved connection "' + name + '" to ' + file);
+    console.log('Saved connection "' + name + '" to ' + file + '. Active: ' + config.activeConnection);
     if (!/^n/i.test(await ask('Test it now? (Y/n)'))) await test(name);
   } finally { close(); }
 }
@@ -155,7 +170,7 @@ function importFile(name, source) {
   checkName(name);
   if (!source) throw Error('Usage: node setup.mjs import <name> <file>');
   if (!existsSync(source)) throw Error('File not found: ' + resolve(source));
-  const {defaultConnection, connections, DISPLAY_TIME_ZONE, ...values} = readConfig(resolve(source));
+  const {activeConnection, connections, DISPLAY_TIME_ZONE, ...values} = readConfig(resolve(source));
   if (connections) throw Error('Import a file that holds a single connection.');
   const config = named(readConfig());
   if (Object.hasOwn(config.connections, name)) throw Error('Connection "' + name + '" already exists.');
@@ -167,7 +182,7 @@ function list() {
   const {connections} = listConnections();
   console.log(file);
   for (const c of connections) {
-    console.log((c.default ? '* ' : '  ') + c.name + '  elasticsearch=' + (c.elasticsearchUrl ?? '-') +
+    console.log((c.active ? '* ' : '  ') + c.name + '  elasticsearch=' + (c.elasticsearchUrl ?? '-') +
       '  kibana=' + (c.kibanaUrl ?? '-') + '  space=' + c.space + '  write=' + c.writeAccess);
   }
 }
@@ -175,21 +190,23 @@ function list() {
 function use(name) {
   const config = readConfig();
   existingName(config, name);
-  if (config.connections) save({...config, defaultConnection:name});
-  console.log('Default connection: ' + name);
-  if (process.env.ELASTIC_MCP_CONNECTION) console.log('ELASTIC_MCP_CONNECTION is set and takes precedence in this environment.');
+  if (config.connections) save({...config, activeConnection:name});
+  console.log('Active connection: ' + name);
 }
 
 function remove(name) {
   const config = readConfig();
   if (!config.connections) throw Error('This file holds a single connection. Edit or delete ' + file);
   existingName(config, name);
+  const active = activeName(config);
+  const others = Object.keys(config.connections).filter(other => other !== name);
+  if (active === name && others.length) {
+    throw Error('"' + name + '" is active. Activate another first with: node setup.mjs use <name>. Available: ' + others.join(', '));
+  }
   delete config.connections[name];
-  if (config.defaultConnection === name) delete config.defaultConnection;
-  const rest = Object.keys(config.connections);
-  if (rest.length === 1) config.defaultConnection = rest[0];
+  if (!others.length) delete config.activeConnection;
   save(config);
-  console.log('Removed "' + name + '".' + (rest.length > 1 && !config.defaultConnection ? ' Choose a new default with: node setup.mjs use <name>' : ''));
+  console.log('Removed "' + name + '".');
 }
 
 async function test(name) {

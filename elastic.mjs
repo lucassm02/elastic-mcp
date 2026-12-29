@@ -89,7 +89,7 @@ export async function tracePage({id, kind = 'trace', index = defaultIndices(), s
   if (!Number.isInteger(size) || size < 1 || size > 500) throw Error('size deve estar entre 1 e 500.');
   const connection = activeConnection();
   if (cursor?.connection && cursor.connection !== connection) {
-    throw Error('This cursor belongs to connection "' + cursor.connection + '".');
+    throw Error('This cursor belongs to connection "' + cursor.connection + '", which is no longer active. Restart the read.');
   }
   let pit = cursor?.pit;
   if (!pit) {

@@ -10,9 +10,11 @@ import {fileURLToPath} from 'node:url';
 
 const script = name => fileURLToPath(new URL('../' + name, import.meta.url));
 const calls = [];
+let failing;
 async function cluster(label) {
   const server = http.createServer((req, res) => {
     calls.push({label, path:req.url, auth:req.headers.authorization});
+    if (failing === label) res.statusCode = 401;
     res.end(JSON.stringify(req.url.includes('/_pit?') ? {id:'p-' + label}
       : req.url.startsWith('/_search?') ? {hits:{hits:[{sort:['t',1],_source:{}}]}} : {cluster:label}));
   });
@@ -47,10 +49,10 @@ try {
   writeFileSync(file, JSON.stringify({ELASTICSEARCH_URL:one.url, ELASTICSEARCH_API_KEY:'key-one', KIBANA_URL:one.url, DISPLAY_TIME_ZONE:'UTC'}));
   assert.match(await ok(['test']), /Elasticsearch: OK/);
 
-  // add: name, existing name, ES URL, key, Kibana URL, key, space, access, indices, default, test
+  // add: name, existing name, ES URL, key, Kibana URL, key, space, access, indices, active, test
   const output = await ok(['add', 'clone'], ['prod', two.url, 'key-two', two.url, 'kb-two', '', '', '', 'n', 'n'].join('\n') + '\n');
   assert.doesNotMatch(output, /key-two|kb-two/);
-  assert.equal(read().defaultConnection, 'prod');
+  assert.equal(read().activeConnection, 'prod');
   assert.equal(read().connections.prod.ELASTICSEARCH_API_KEY, 'key-one');
   assert.equal(read().connections.clone.KIBANA_API_KEY, 'kb-two');
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
@@ -59,6 +61,18 @@ try {
   const before = readFileSync(file, 'utf8');
   assert.equal((await setup(['add', 'partial'], two.url + '\n')).status, 1);
   assert.equal(readFileSync(file, 'utf8'), before);
+
+  // Saved credentials stay with an unchanged URL and are dropped when it changes.
+  // ES URL, key, Kibana URL, key, space, access, indices, [active], test
+  await ok(['add', 'moved'], [two.url, 'key-old', two.url, 'kb-old', '', '', '', 'n', 'n'].join('\n') + '\n');
+  await ok(['add', 'moved'], [two.url + '/', '', '', '', '', '', '', 'n', 'n'].join('\n') + '\n');
+  assert.equal(read().connections.moved.ELASTICSEARCH_API_KEY, 'key-old');
+  // A changed ES URL with no new key also asks for user and password.
+  await ok(['add', 'moved'], [one.url, '', '', '', '', '', '', '', '', 'n', 'n'].join('\n') + '\n');
+  assert.equal(read().connections.moved.ELASTICSEARCH_URL, one.url);
+  assert.equal(read().connections.moved.ELASTICSEARCH_API_KEY, undefined);
+  assert.equal(read().connections.moved.KIBANA_API_KEY, 'kb-old');
+  await ok(['remove', 'moved']);
 
   await ok(['init', 'empty']);
   assert.equal(read().connections.empty.ELASTICSEARCH_URL, '');
@@ -77,27 +91,64 @@ try {
     server.stdin.write(JSON.stringify({jsonrpc:'2.0', id:++id, method:'tools/call', params:{name, arguments:args}}) + '\n');
     return JSON.parse((await lines.next()).value).result;
   };
-  const inspected = await call('inspect', {resource:'health', connection:'clone'});
-  assert.match(inspected.content[1].text, /Connection: clone\./);
-  assert.deepEqual([calls.at(-1).label, calls.at(-1).auth], ['two', 'ApiKey key-two']);
+  // Every tool uses the active connection.
   await call('inspect', {resource:'health'});
   assert.deepEqual([calls.at(-1).label, calls.at(-1).auth], ['one', 'ApiKey key-one']);
+  const stalePage = JSON.parse((await call('tracePage', {id:'t', size:1})).content[0].text);
+  assert.equal(stalePage.cursor.connection, 'prod');
 
-  const page = JSON.parse((await call('tracePage', {id:'t', size:1, connection:'clone'})).content[0].text);
-  assert.equal(page.cursor.connection, 'clone');
+  // Switching applies to the running server, and the file records the choice.
+  await ok(['use', 'clone']);
+  assert.equal(read().activeConnection, 'clone');
+  assert.equal(Object.keys(read())[0], 'activeConnection');
+  const inspected = await call('inspect', {resource:'health'});
+  assert.match(inspected.content[1].text, /Connection: clone\./);
+  assert.deepEqual([calls.at(-1).label, calls.at(-1).auth], ['two', 'ApiKey key-two']);
+  const page = JSON.parse((await call('tracePage', {id:'t', size:1})).content[0].text);
   await call('tracePage', {id:'t', size:1, cursor:page.cursor});
   assert.equal(calls.at(-1).label, 'two');
+
+  // Nothing is sent when a request or cursor belongs to a connection that is not active.
   const count = calls.length;
-  assert.equal((await call('tracePage', {id:'t', size:1, cursor:page.cursor, connection:'prod'})).isError, true);
-  assert.match((await call('inspect', {resource:'health', connection:'nope'})).content[0].text, /Available: prod, clone/);
+  assert.match((await call('tracePage', {id:'t', size:1, cursor:stalePage.cursor})).content[0].text, /no longer active/);
+  for (const [tool, args] of [['inspect', {resource:'health'}], ['manageRule', {operation:'disable', id:'r'}]]) {
+    const refused = await call(tool, {...args, connection:'prod'});
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /active connection is "clone", not "prod"/);
+  }
   assert.equal(calls.length, count);
 
-  assert.doesNotMatch((await call('listConnections')).content[0].text, /key-|kb-/);
+  // A failure says which cluster it came from.
+  failing = 'two';
+  const failed = await call('inspect', {resource:'health'});
+  failing = undefined;
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /HTTP 401[^]*Connection: clone\./);
 
-  // Changes apply to the running server.
-  await ok(['use', 'clone']);
+  const shown = JSON.parse((await call('listConnections')).content[0].text);
+  assert.deepEqual(shown.connections.filter(c => c.active).map(c => c.name), ['clone']);
+  assert.doesNotMatch(JSON.stringify(shown), /key-|kb-/);
+
+  // The active connection cannot be removed while others exist.
+  const kept = readFileSync(file, 'utf8');
+  assert.equal((await setup(['remove', 'clone'])).status, 1);
+  assert.equal(readFileSync(file, 'utf8'), kept);
+
+  // Several connections without an active one are refused. The former key is still read and is replaced on save.
+  const {activeConnection, ...unset} = read();
+  writeFileSync(file, JSON.stringify(unset));
+  assert.match((await call('inspect', {resource:'health'})).content[0].text, /No active connection/);
+  writeFileSync(file, JSON.stringify({...unset, defaultConnection:'prod'}));
   await call('inspect', {resource:'health'});
-  assert.equal(calls.at(-1).label, 'two');
+  assert.equal(calls.at(-1).label, 'one');
+  await ok(['use', 'prod']);
+  assert.equal(read().activeConnection, 'prod');
+  assert.equal(read().defaultConnection, undefined);
+
+  // Adding to a file whose only entry is implicitly active does not change which one is active.
+  writeFileSync(file, JSON.stringify({connections:{prod:unset.connections.prod}}));
+  await ok(['init', 'second']);
+  assert.equal(read().activeConnection, 'prod');
 
   const source = join(home, 'other.json');
   writeFileSync(source, JSON.stringify({ELASTICSEARCH_URL:one.url}));
