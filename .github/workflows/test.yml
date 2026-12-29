@@ -23,3 +23,5 @@ jobs:
       - name: Test MCP over stdio from a separate working directory
         working-directory: tests
         run: node test-elastic.mjs
+      - name: Test setup and multiple connections
+        run: node tests/config-test.mjs

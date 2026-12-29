@@ -1,14 +1,5 @@
-import { readFileSync, existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { setting, serviceUrl, activeConnection, withConnection, listConnections } from './config.mjs';
 
-// The configuration file lives outside the package. Environment variables take precedence.
-const defaultFile = join(homedir(), '.elastic-mcp.json');
-const legacyFiles = ['.elastic-code-mode.json', '.elastic-reader.json'].map(name => join(homedir(), name));
-const file = process.env.ELASTIC_MCP_CONFIG || process.env.ELASTIC_CODE_MODE_CONFIG || process.env.ELASTIC_READER_CONFIG ||
-  [defaultFile, ...legacyFiles].find(existsSync) || defaultFile;
-const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
-const setting = name => process.env[name] ?? settings[name];
 const defaultIndices = () => setting('APM_INDICES') || 'traces-apm*,apm-*,logs-*';
 
 export function indexPath(value) {
@@ -21,11 +12,7 @@ export function indexPath(value) {
 async function request(service, method, path, body) {
   const base = setting(service + '_URL');
   if (!base) throw Error('Configure ' + service + '_URL.');
-  const url = new URL(base);
-  if (url.username || url.password || url.search || url.hash) throw Error('Use uma URL base sem credenciais, query ou fragmento.');
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) {
-    throw Error('Use HTTPS para conexões remotas.');
-  }
+  const url = serviceUrl(base);
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (service === 'KIBANA' && method !== 'GET') headers['kbn-xsrf'] = 'elastic-mcp';
   const key = setting(service + '_API_KEY');
@@ -49,7 +36,7 @@ async function request(service, method, path, body) {
   return res.status === 204 ? null : res.json();
 }
 export const es = (method, path, body) => request('ELASTICSEARCH', method, path, body);
-export {field, durationMs, defaultIndices, setting};
+export {field, durationMs, defaultIndices, setting, activeConnection, withConnection, listConnections};
 export function inspect({resource, index = '*'}) {
   const idx = indexPath(index);
   const routes = new Map(Object.entries({
@@ -100,6 +87,10 @@ export function logs({index = 'logs-*', since = 'now-15m', until = 'now', servic
 export async function tracePage({id, kind = 'trace', index = defaultIndices(), size = 50, cursor}) {
   if (!['trace','transaction'].includes(kind) || typeof id !== 'string' || !id.trim()) throw Error('Informe kind e id.');
   if (!Number.isInteger(size) || size < 1 || size > 500) throw Error('size deve estar entre 1 e 500.');
+  const connection = activeConnection();
+  if (cursor?.connection && cursor.connection !== connection) {
+    throw Error('This cursor belongs to connection "' + cursor.connection + '".');
+  }
   let pit = cursor?.pit;
   if (!pit) {
     const opened = await es('POST','/' + indexPath(index) + '/_pit?keep_alive=2m&ignore_unavailable=true');
@@ -119,7 +110,7 @@ export async function tracePage({id, kind = 'trace', index = defaultIndices(), s
     pit = result.pit_id || pit;
     if (result.timed_out || result._shards?.failed) throw Error('Consulta parcial. Repita a leitura.');
     const events = result.hits.hits;
-    const next = events.length === size ? {pit, after:events.at(-1).sort} : null;
+    const next = events.length === size ? {pit, after:events.at(-1).sort, connection} : null;
     if (!next) await closeCursor({pit});
     return {events, cursor:next};
   } catch (err) {

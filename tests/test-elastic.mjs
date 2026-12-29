@@ -46,6 +46,9 @@ await once(mock,'listening');
 const url = 'http://127.0.0.1:' + mock.address().port;
 const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const testHome=mkdtempSync(join(tmpdir(),'elastic-time-test-'));
+// The user's configuration file must never reach a test, including the modules imported in this process.
+process.env.ELASTIC_MCP_CONFIG=join(testHome,'no-config.json');
+delete process.env.ELASTIC_MCP_CONNECTION;
 const env={...process.env,HOME:testHome,USERPROFILE:testHome,ELASTICSEARCH_URL:url,KIBANA_URL:url,ELASTICSEARCH_API_KEY:'mock-es',KIBANA_API_KEY:'mock-kb',KIBANA_SPACE:'team',KIBANA_WRITE_ACCESS:'all',DISPLAY_TIME_ZONE:'UTC'};
 const server = spawn(process.execPath,[serverPath],{env});
 const lines = createInterface({input:server.stdout})[Symbol.asyncIterator]();
@@ -64,7 +67,7 @@ async function call(name,args) {
 try {
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18');
   const listed=(await rpc('tools/list')).tools;
-  assert.equal(listed.length,13);
+  assert.equal(listed.length,14);
   assert.equal(listed.find(t=>t.name==='manageRule').annotations.readOnlyHint,false);
   const utc=await rpc('tools/call',{name:'investigate',arguments:{mode:'waterfall',traceId:'mcp'}});
   assert.match(utc.content[1].text,/time zone: UTC/);

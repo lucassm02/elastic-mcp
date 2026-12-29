@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 13 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 14 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -17,36 +17,65 @@ cd elastic-mcp
 
 ## Configure the connection
 
-Create `.elastic-mcp.json` in the home directory of the user running the server. On Windows the default path is `%USERPROFILE%\.elastic-mcp.json`. On Linux it is `$HOME/.elastic-mcp.json`. A server running inside WSL uses the Linux user's home directory. The server reads the file at startup. Use URLs reachable from that environment and include any reverse proxy path prefix.
+Run the setup command from the project root. It asks for the URLs and credentials, hides API keys and passwords while you type, writes the file with owner-only permissions, and offers to test the connection.
+
+```bash
+node setup.mjs
+```
+
+To create the file first and fill in the credentials in an editor, use `init`:
+
+```bash
+node setup.mjs init
+```
+
+The file is `.elastic-mcp.json` in the home directory of the user running the server: `%USERPROFILE%\.elastic-mcp.json` on Windows and `$HOME/.elastic-mcp.json` on Linux. A server running inside WSL uses the Linux user's home directory, so run the setup there. Use URLs reachable from that environment and include any reverse proxy path prefix. The server reads the file on each tool call, so changes apply without a restart.
+
+### Multiple clusters
+
+Each entry under `connections` is one cluster. Add another with `node setup.mjs add staging`.
 
 ```json
 {
-  "ELASTICSEARCH_URL": "https://elastic.example.com:9200",
-  "ELASTICSEARCH_API_KEY": "encoded-elasticsearch-api-key",
-  "KIBANA_URL": "https://kibana.example.com",
-  "KIBANA_API_KEY": "encoded-api-key-accepted-by-kibana",
-  "KIBANA_SPACE": "default",
-  "APM_INDICES": "traces-apm*,apm-*,logs-*"
+  "defaultConnection": "prod",
+  "DISPLAY_TIME_ZONE": "UTC",
+  "connections": {
+    "prod": {
+      "ELASTICSEARCH_URL": "https://elastic.example.com:9200",
+      "ELASTICSEARCH_API_KEY": "encoded-elasticsearch-api-key",
+      "KIBANA_URL": "https://kibana.example.com",
+      "KIBANA_API_KEY": "encoded-api-key-accepted-by-kibana"
+    },
+    "staging": {
+      "ELASTICSEARCH_URL": "https://elastic.staging.example.com:9200",
+      "ELASTICSEARCH_API_KEY": "encoded-staging-api-key",
+      "KIBANA_WRITE_ACCESS": "all"
+    }
+  }
 }
 ```
 
-On Windows, edit the file with `notepad.exe (Join-Path $HOME '.elastic-mcp.json')`. On Linux, create the file with owner-only permissions before adding credentials, then open it in your editor:
+Every tool that reaches a cluster accepts `connection`, and each response names the one it used. Ask “List my connections” or “Compare the error count of the last hour in prod and staging.” Calls without `connection` use `ELASTIC_MCP_CONNECTION`, then `defaultConnection`, then the only entry. Cursors stay bound to the connection that created them. Each call reads one cluster, so compare clusters by running the query on each.
 
-```bash
-touch "$HOME/.elastic-mcp.json"
-chmod 600 "$HOME/.elastic-mcp.json"
-vi "$HOME/.elastic-mcp.json"
-```
+| Command | What it does |
+| --- | --- |
+| `node setup.mjs add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. |
+| `node setup.mjs init [name]` | Add a connection with empty values. |
+| `node setup.mjs import <name> <file>` | Add an existing single-connection JSON file, such as a backup or a copy for another cluster. |
+| `node setup.mjs list` | Show connections without credentials. |
+| `node setup.mjs use <name>` | Change the default. |
+| `node setup.mjs test [name]` | Check authentication against Elasticsearch and Kibana. |
+| `node setup.mjs remove <name>` | Delete a connection. |
 
-Save the file as UTF-8 JSON and restart the client after changing it. Use the `encoded` API key value supplied by Elastic. The server adds the authentication prefix.
+A file without `connections`, with the properties at the top level, keeps working as a single connection named `default`. Adding a second connection converts it and preserves its values.
 
-The file stores credentials in plain text. Restrict access to your user account. You can also set the properties as environment variables for the MCP process or point `ELASTIC_MCP_CONFIG` at another file. For basic authentication, replace the relevant API key with `ELASTICSEARCH_USER` and `ELASTICSEARCH_PASSWORD` or `KIBANA_USER` and `KIBANA_PASSWORD`. For a private certificate authority, set `NODE_EXTRA_CA_CERTS` in the Node.js environment before startup.
+The file stores credentials in plain text. Restrict access to your user account. Point `ELASTIC_MCP_CONFIG` at another file to change its location. With a single connection, you can also set the properties as environment variables for the MCP process, and they take precedence over the file. With `connections`, URLs, credentials, space and write access come only from the selected entry; `APM_INDICES` and `DISPLAY_TIME_ZONE` can still be set as environment variables or at the top level of the file. For basic authentication, replace the relevant API key with `ELASTICSEARCH_USER` and `ELASTICSEARCH_PASSWORD` or `KIBANA_USER` and `KIBANA_PASSWORD`. For a private certificate authority, set `NODE_EXTRA_CA_CERTS` in the Node.js environment before startup.
 
 Grant `read` and `view_index_metadata` on the indices you want to inspect. Cluster inspection and CAT indices may require `monitor` privileges on the cluster and indices. Kibana access depends on the space and resource privileges. Set `APM_INDICES` to include your deployment’s data streams and aliases, including application logs correlated by `trace.id`.
 
 ## Space, write access, and display time zone
 
-Add the following properties to your existing configuration file or set them as environment variables. Restart the MCP client after changing the file.
+Add the following properties to your connection. With `connections`, `KIBANA_SPACE` and `KIBANA_WRITE_ACCESS` go inside each entry.
 
 ```json
 {
@@ -142,6 +171,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 
 | Tool | Purpose and arguments |
 | --- | --- |
+| `listConnections` | List configured clusters with URLs, space and write access, without credentials. Other cluster tools accept `connection`. |
 | `setTimeZone` | Set `timeZone` for this session or save it across restarts with `scope: "profile"`. |
 | `manageRule` | Create, update, enable, or disable an alert rule in the selected space. |
 | `manageDashboard` | Create a dashboard with library or inline panels, or update its saved object attributes using the current version. |
@@ -232,6 +262,8 @@ To print the three longest spans without the full sequence, run this command in 
 ```powershell
 node --input-type=module -e "import { analyzeTrace } from './elastic.mjs'; const r = await analyzeTrace({id:process.argv[1],top:3,limit:0}); console.table(r.slowestSpans);" YOUR_TRACE_ID
 ```
+
+To query a named connection from JavaScript, wrap the call: `await withConnection('staging', () => search({index: 'logs-*', body: {size: 1}}))`. Import `withConnection` from `config.mjs`.
 
 ## Advanced investigations
 
@@ -329,18 +361,19 @@ console.log({ complete, coverage });
 
 ### Run the tests
 
-From the project root, run both suites. The first exercises every investigation mode against simulated Elasticsearch responses. The second starts the MCP process over stdio and uses a temporary loopback HTTP server. Both use test data.
+From the project root, run the three suites. The first exercises every investigation mode against simulated Elasticsearch responses. The second starts the MCP process over stdio and uses a temporary loopback HTTP server. The third covers the setup command and multiple connections. All use test data.
 
 ```powershell
 node ./tests/investigation-test.mjs
 node ./tests/test-elastic.mjs
+node ./tests/config-test.mjs
 ```
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
-| The MCP client connects, but the first query asks for a URL | Verify the JSON filename and location in the profile of the user running the client. Restart the process after editing the file. |
+| The MCP client connects, but the first query asks for a URL | Run `node setup.mjs list` as the user running the client to see the file in use, then `node setup.mjs test`. |
 | HTTP 401 or 403 | Check the credential for the requested service, its expiration, and index or space privileges. If cluster monitoring is restricted, try a search on an authorized index. |
 | Connection or certificate failure | Check the VPN, host, port, proxy prefix, and CA. The server accepts remote HTTPS and loopback HTTP. |
 | Documents are returned but there are no spans | Inspect `_source` with `tracePage`. Check `processor.event`, APM index patterns, and `transaction.sampled`. Use `search` with the actual field names for custom schemas. |
