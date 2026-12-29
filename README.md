@@ -15,25 +15,35 @@ cd elastic-mcp
 2. Keep all the `.mjs` modules together at a stable path. Your MCP client starts the server from its registered location.
 3. Have the Elasticsearch and Kibana base URLs, Kibana space ID, and read credentials ready. Connect to your VPN if the services are internal.
 
-## Configure the connection
+## Install the command
 
-Run the setup command from the project root. It asks for the URLs and credentials, hides API keys and passwords while you type, writes the file with owner-only permissions, and offers to test the connection.
+From the project root, install the `elastic-mcp` command:
 
 ```bash
-node setup.mjs
+npm install -g .
+```
+
+The command links to this clone, so `git pull` updates it and `elastic-mcp use staging` works from any directory. Run the install again after moving the clone or, with a version manager such as nvm, after switching Node.js versions. To remove it, run `npm uninstall -g elastic-mcp`. Without installing, replace `elastic-mcp` with `node setup.mjs` in the examples.
+
+## Configure the connection
+
+Run the setup command. It asks for the URLs and credentials, hides API keys and passwords while you type, writes the file with owner-only permissions, and offers to test the connection.
+
+```bash
+elastic-mcp
 ```
 
 To create the file first and fill in the credentials in an editor, use `init`:
 
 ```bash
-node setup.mjs init
+elastic-mcp init
 ```
 
 The file is `.elastic-mcp.json` in the home directory of the user running the server: `%USERPROFILE%\.elastic-mcp.json` on Windows and `$HOME/.elastic-mcp.json` on Linux. A server running inside WSL uses the Linux user's home directory, so run the setup there. Use URLs reachable from that environment and include any reverse proxy path prefix. The server reads the file on each tool call, so changes apply without a restart.
 
 ### Multiple clusters
 
-Each entry under `connections` is one cluster. Add another with `node setup.mjs add staging`.
+Each entry under `connections` is one cluster. Add another with `elastic-mcp add staging`.
 
 ```json
 {
@@ -55,17 +65,17 @@ Each entry under `connections` is one cluster. Add another with `node setup.mjs 
 }
 ```
 
-One connection is active at a time, and `activeConnection` in the file says which. Every tool uses it, for reads and writes, and each response names it. To change it, run `node setup.mjs use staging` or edit `activeConnection`. The change applies to the next call in every open session. A file with several connections and no `activeConnection` is refused. Cursors stay bound to the connection that created them, so restart a paginated read after switching. To compare clusters, run the query, switch, and run it again.
+One connection is active at a time, and `activeConnection` in the file says which. Every tool uses it, for reads and writes, and each response names it. To change it, run `elastic-mcp use staging` or edit `activeConnection`. The change applies to the next call in every open session. A file with several connections and no `activeConnection` is refused. Cursors stay bound to the connection that created them, so restart a paginated read after switching. To compare clusters, run the query, switch, and run it again.
 
 | Command | What it does |
 | --- | --- |
-| `node setup.mjs add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. Changing a URL discards the credentials saved for it. |
-| `node setup.mjs init [name]` | Add a connection with empty values. |
-| `node setup.mjs import <name> <file>` | Add an existing single-connection JSON file, such as a backup or a copy for another cluster. |
-| `node setup.mjs list` | Show connections without credentials. `*` marks the active one. |
-| `node setup.mjs use <name>` | Make a connection active. |
-| `node setup.mjs test [name]` | Check authentication against Elasticsearch and Kibana. |
-| `node setup.mjs remove <name>` | Delete a connection. Activate another before removing the active one. |
+| `elastic-mcp add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. Changing a URL discards the credentials saved for it. |
+| `elastic-mcp init [name]` | Add a connection with empty values. |
+| `elastic-mcp import <name> <file>` | Add an existing single-connection JSON file, such as a backup or a copy for another cluster. |
+| `elastic-mcp list` | Show connections without credentials. `*` marks the active one. |
+| `elastic-mcp use <name>` | Make a connection active. |
+| `elastic-mcp test [name]` | Check authentication against Elasticsearch and Kibana. |
+| `elastic-mcp remove <name>` | Delete a connection. Activate another before removing the active one. |
 
 A file without `connections`, with the properties at the top level, keeps working as a single connection named `default`. Adding a second connection converts it and preserves its values.
 
@@ -373,7 +383,7 @@ node ./tests/config-test.mjs
 
 | Symptom | What to check |
 | --- | --- |
-| The MCP client connects, but the first query asks for a URL | Run `node setup.mjs list` as the user running the client to see the file in use, then `node setup.mjs test`. |
+| The MCP client connects, but the first query asks for a URL | Run `elastic-mcp list` as the user running the client to see the file in use, then `elastic-mcp test`. |
 | HTTP 401 or 403 | Check the credential for the requested service, its expiration, and index or space privileges. If cluster monitoring is restricted, try a search on an authorized index. |
 | Connection or certificate failure | Check the VPN, host, port, proxy prefix, and CA. The server accepts remote HTTPS and loopback HTTP. |
 | Documents are returned but there are no spans | Inspect `_source` with `tracePage`. Check `processor.event`, APM index patterns, and `transaction.sampled`. Use `search` with the actual field names for custom schemas. |

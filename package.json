@@ -1,0 +1,14 @@
+{
+  "name": "elastic-mcp",
+  "version": "1.3.0",
+  "description": "Query and correlate logs, traces, and dependencies in Elasticsearch and Kibana.",
+  "author": "Lucas Santos",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "elastic-mcp": "setup.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

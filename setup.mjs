@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { configPath, readConfig, connectionNames, activeName, namePattern, serviceUrl, withConnection, listConnections } from './config.mjs';
 import { es, kibana } from './elastic.mjs';
 
-const usage = `Usage: node setup.mjs [command]
+const usage = `Usage: elastic-mcp [command]
 
   add [name]           Ask for URLs and credentials in the terminal (default command)
   init [name]          Create the entry with empty values, to fill in with an editor
@@ -168,7 +168,7 @@ function init(name = 'default') {
 
 function importFile(name, source) {
   checkName(name);
-  if (!source) throw Error('Usage: node setup.mjs import <name> <file>');
+  if (!source) throw Error('Usage: elastic-mcp import <name> <file>');
   if (!existsSync(source)) throw Error('File not found: ' + resolve(source));
   const {activeConnection, connections, DISPLAY_TIME_ZONE, ...values} = readConfig(resolve(source));
   if (connections) throw Error('Import a file that holds a single connection.');
@@ -201,7 +201,7 @@ function remove(name) {
   const active = activeName(config);
   const others = Object.keys(config.connections).filter(other => other !== name);
   if (active === name && others.length) {
-    throw Error('"' + name + '" is active. Activate another first with: node setup.mjs use <name>. Available: ' + others.join(', '));
+    throw Error('"' + name + '" is active. Activate another first with: elastic-mcp use <name>. Available: ' + others.join(', '));
   }
   delete config.connections[name];
   if (!others.length) delete config.activeConnection;

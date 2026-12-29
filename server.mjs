@@ -26,7 +26,7 @@ const local = new Set(['setTimeZone','listConnections']);
 function rejectOtherConnection(requested) {
   const active = activeConnection();
   if (requested != null && requested !== active) {
-    throw Error('The active connection is "'+active+'", not "'+requested+'". Change activeConnection with: node setup.mjs use <name>');
+    throw Error('The active connection is "'+active+'", not "'+requested+'". Change activeConnection with: elastic-mcp use <name>');
   }
 }
 function tool(name, description, properties, required = [], readOnlyHint = true) {
