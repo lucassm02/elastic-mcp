@@ -85,7 +85,10 @@ const catalog = [
     save:{type:'boolean',description:'Record this measurement in the user home directory for later comparison and forecast.'},
     compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false,{destructiveHint:false}),
   tool('prepareMaintenance','Dry run for a cluster maintenance operation: force merge, delete by query, or create/update an ingest pipeline or ILM policy. Changes nothing. Returns the concrete indices, document counts, current and proposed definitions, warnings, and an execute object with a confirmation token valid for 5 minutes. Requires ELASTICSEARCH_WRITE_ACCESS.',{
-    ...maintenanceInputs,index:{type:'string',description:'forcemerge and delete_by_query: index or data stream pattern to resolve.'}},['operation']),
+    ...maintenanceInputs,index:{type:'string',description:'forcemerge and delete_by_query: index or data stream pattern to resolve.'},
+    sampleIndex:{type:'string',description:'put_pipeline: index or data stream whose latest documents are run through the proposal, to show the fields before and after. Values are masked and nothing is stored.'},
+    sampleQuery:{type:'object',description:'put_pipeline: Query DSL filter for the sample, for example documents that have the field.'},
+    sampleSize:{type:'integer',description:'put_pipeline: documents to sample, 1-10. Defaults to 3.'}},['operation']),
   tool('executeMaintenance','Run the operation previewed by prepareMaintenance. Show the preview to the user and get approval first, then pass its execute object unchanged. Refused without a valid token, with wildcards, or when the cluster no longer passes the checks. Deletions and force merges cannot be undone.',{
     ...maintenanceInputs,indices:{type:'array',items:string,description:'Concrete index names from the preview.'},confirmationToken:string},['operation','confirmationToken'],false,{destructiveHint:true,idempotentHint:false}),
   tool('manageTask','Follow a task started by executeMaintenance, or cancel a delete by query. Force merges cannot be cancelled.',{operation:oneOf('status','cancel'),task:taskReference},['operation','task'],false,{destructiveHint:false}),

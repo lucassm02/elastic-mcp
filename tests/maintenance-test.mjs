@@ -10,6 +10,7 @@ const initial = () => ({
   matches:{[old]:10, orders:5}, total:70,
   pipelines:{'demo@pipeline':{description:'old', version:1, created_date:'2026-01-01T00:00:00.000Z', processors:[{set:{field:'at',value:'2026-01-01T00:00:00Z'}}]}},
   policies:{demo:{version:4, policy:{phases:{hot:{min_age:'0ms',actions:{}},delete:{min_age:'30d',actions:{delete:{}}}}}, in_use_by:{indices:[old],data_streams:['traces-demo']}}},
+  samples:[], simulate:doc => ({doc}),
   task:{node:'n1',id:7,action:'indices:data/write/delete/byquery',running_time_in_nanos:1e9,cancellable:true,headers:{'X-Opaque-Id':'elastic-mcp'}}, completed:false
 });
 let state = initial();
@@ -35,10 +36,11 @@ const cluster = await mockCluster(call => {
   if (path === '/_tasks/n1:7/_cancel') return {nodes:{}};
   if (path === '/_tasks/n1:7') return {completed:state.completed, task:state.task, ...(state.completed && {response:{deleted:10,failures:Array(9).fill({cause:'x'})}})};
   if (path.startsWith('/_tasks/')) return {status:404, json:{error:{type:'resource_not_found_exception'}}};
+  if (path === '/samples/_search') return {hits:{hits:state.samples}};
   if (path.endsWith('/_search')) return {aggregations:{indices:{sum_other_doc_count:0,buckets:selected(Object.keys(state.matches)).map(key => ({key,doc_count:state.matches[key]}))}}};
   if (path.endsWith('/_count')) return {count:state.total};
   if (path.endsWith('/_forcemerge') || path.endsWith('/_delete_by_query')) return {task:'n1:7'};
-  if (path === '/_ingest/pipeline/_simulate') return body.pipeline.processors.some(p => p.bogus) ? {status:400, json:{error:{type:'parse_exception',reason:'No processor type exists with name [bogus]'}}} : {docs:[]};
+  if (path === '/_ingest/pipeline/_simulate') return body.pipeline.processors.some(p => p.bogus) ? {status:400, json:{error:{type:'parse_exception',reason:'No processor type exists with name [bogus]'}}} : {docs:body.docs.map(state.simulate)};
   for (const [prefix, store] of [['/_ingest/pipeline/', state.pipelines], ['/_ilm/policy/', state.policies]]) if (path.startsWith(prefix)) {
     const name = path.slice(prefix.length);
     if (method === 'PUT') return {acknowledged:true};
@@ -182,6 +184,22 @@ try {
   assert.equal((await prepare({operation:'put_pipeline', name:'brand-new', definition})).exists, false);
   for (const [args, pattern] of [[{name:'demo*',definition},/Invalid name/],[{name:'a/b',definition},/Invalid name/],[{name:'x',definition:{}},/processors/],
     [{name:'x',definition:{processors:[{bogus:{}}]}},/No processor type exists/],[{name:'x',definition:{processors:[{set:{field:'a',value:'[masked]'}}]}},/masked/]]) await refuses(prepare({operation:'put_pipeline', ...args}), pattern);
+
+  // Samples show the effect on real documents, masked, and stay out of the execution arguments.
+  const context = token => '{"user":"x","token":"' + token + '","page":1}';
+  state.samples = [{_index:'samples',_id:'1',_source:{message:'m',labels:{context:context('s3cr3t-value')}}}, {_index:'samples',_id:'2',_source:{message:'m'}}, {_index:'samples',_id:'3',_source:{}}, {_index:'samples',_id:'4',_source:{}}];
+  state.simulate = (doc, i) => [{doc:{...doc,_source:{message:'m',labels:{context:context('[removed]')}}}}, {doc}, null, {error:{type:'illegal_argument_exception',reason:'cannot read token=s3cr3t-value'}}][i];
+  const redact = {processors:[{gsub:{field:'labels.context',pattern:'x',replacement:'y'}}]};
+  const sampled = await prepare({operation:'put_pipeline', name:'redact', definition:redact, sampleIndex:'samples', sampleQuery:{exists:{field:'labels.context'}}, sampleSize:4});
+  assert.deepEqual(sampled.sample.documents.map(d => d.outcome), ['changed','unchanged','dropped','failed']);
+  assert.deepEqual(sampled.sample.documents[0].fieldChanges, [{path:'labels.context', change:'changed', before:context('[masked]'), after:context('[removed]')}]);
+  assert.doesNotMatch(JSON.stringify(sampled), /s3cr3t/);
+  assert.deepEqual(Object.keys(sampled.execute).sort(), ['confirmationToken','definition','name','operation']);
+  assert.ok((await execute(sampled.execute)).acknowledged);
+  state.samples = [];
+  for (const [args, pattern] of [[{sampleIndex:'samples'},/No sample document/],[{sampleIndex:'samples',sampleSize:11},/between 1 and 10/],[{sampleIndex:'../x'},/ndices/],[{sampleQuery:{}},/requires sampleIndex/]]) {
+    await refuses(prepare({operation:'put_pipeline', name:'redact', definition:redact, ...args}), pattern);
+  }
 
   const shorter = {policy:{phases:{hot:{min_age:'0ms',actions:{}},delete:{min_age:'7d',actions:{delete:{}}}}}};
   const policy = await prepare({operation:'put_ilm_policy', name:'demo', definition:shorter});

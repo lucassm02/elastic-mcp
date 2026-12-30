@@ -2,7 +2,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {es, indexPath, setting, activeConnection, clientId} from './elastic.mjs';
 import {allocation, listTasks, percent, resourceName, taskPath, taskSummary} from './diagnostics.mjs';
 import {resolveTargets, indexSizes} from './storage.mjs';
-import {MASK} from './masking.mjs';
+import {MASK, createMasker} from './masking.mjs';
 
 export const operations = ['forcemerge','delete_by_query','put_pipeline','put_ilm_policy'];
 const maxIndices = 20;
@@ -256,15 +256,43 @@ function checkDefinition(definition) {
   if (!isObject(definition)) throw Error('Pass the complete definition as an object.');
   if (JSON.stringify(definition).includes(MASK)) throw Error('The definition holds a masked value. Use the original one.');
 }
-async function planPipeline({name, definition}) {
+// Runs the proposal on stored documents without saving anything, and shows only the fields that change, masked.
+async function samplePipeline(pipeline, {sampleIndex, sampleQuery, sampleSize = 3}) {
+  if (sampleIndex === undefined) {
+    if (sampleQuery !== undefined) throw Error('sampleQuery requires sampleIndex.');
+    // Compiles the definition. Failures of an empty document are expected and ignored.
+    await es('POST', '/_ingest/pipeline/_simulate', {pipeline, docs:[{_index:'preview', _id:'1', _source:{}}]});
+    return undefined;
+  }
+  if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 10) throw Error('sampleSize must be between 1 and 10.');
+  if (sampleQuery !== undefined && !isObject(sampleQuery)) throw Error('sampleQuery must be a Query DSL object.');
+  const {hits:{hits}} = await es('POST', '/' + indexPath(sampleIndex) + '/_search?allow_partial_search_results=false', {size:sampleSize, track_total_hits:false,
+    ...(sampleQuery && {query:sampleQuery}), sort:[{'@timestamp':{order:'desc', unmapped_type:'date'}}]});
+  if (!hits.length) throw Error('No sample document matches sampleIndex and sampleQuery.');
+  const {docs} = await es('POST', '/_ingest/pipeline/_simulate', {pipeline, docs:hits.map(({_index, _id, _source}) => ({_index, _id, _source}))});
+  const masker = createMasker();
+  const shown = source => flatten(masker.output({_source:source})._source);
+  const clip = value => typeof value === 'string' && value.length > 2000 ? value.slice(0, 2000) + '…' : value;
+  const documents = hits.map((hit, i) => {
+    const result = docs[i], id = {index:hit._index, document:hit._id};
+    if (result?.error) return {...id, outcome:'failed', error:masker.text([result.error.type, result.error.reason].filter(Boolean).join(': ')).slice(0, 500)};
+    if (!result?.doc) return {...id, outcome:'dropped'};
+    const rows = changes(hit._source, result.doc._source);
+    const before = shown(hit._source), after = shown(result.doc._source);
+    return {...id, outcome:rows.length ? 'changed' : 'unchanged', fieldChanges:rows.slice(0, 50).map(({path, change}) =>
+      ({path, change, before:clip(before.get(path)), after:clip(after.get(path))})), fieldChangeCount:rows.length};
+  });
+  return {documents, masking:masker.report().replace(/ Pass unmasked.*/, ''),
+    note:'Simulated, nothing was stored. These documents already went through the current pipelines, so new documents can differ. A failure hidden by ignore_failure shows as unchanged.'};
+}
+async function planPipeline({name, definition, sampleIndex, sampleQuery, sampleSize}) {
   const path = '/_ingest/pipeline/' + resourceName(name, {wildcards:false});
   checkDefinition(definition);
   if (!Array.isArray(definition.processors)) throw Error('A pipeline definition requires a processors array.');
   const proposed = without(definition, systemKeys);
   const current = without(await existing(path, name), systemKeys);
-  // Simulating compiles the definition without storing it. Per-document failures on an empty document are expected.
-  await es('POST', '/_ingest/pipeline/_simulate', {pipeline:proposed, docs:[{_index:'preview', _id:'1', _source:{}}]});
-  return definitionPlan(name, current, proposed, ['The change applies to every document indexed through this pipeline from now on. A failing processor can reject documents.']);
+  const sample = await samplePipeline(proposed, {sampleIndex, sampleQuery, sampleSize});
+  return definitionPlan(name, current, proposed, ['The change applies to every document indexed through this pipeline from now on. A failing processor can reject documents.'], {sample});
 }
 const units = {d:86400000, h:3600000, m:60000, s:1000, ms:1};
 function millis(age) {

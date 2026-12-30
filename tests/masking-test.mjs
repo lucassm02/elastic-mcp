@@ -48,6 +48,10 @@ try {
     'Set-Cookie: sid=sess-998877; Path=/','https://user:s3cr3t-value@host/x','-----BEGIN PRIVATE KEY-----\ns3cr3t-value']) assert.deepEqual(leaked(masker().text(text)), [], text);
   for (const text of ['invalid token: expired','SELECT * FROM users WHERE token = ? AND password = $1','GET /oauth/token','Basic authentication failed','max_tokens=100','4bf92f3577b34da6a3ce929d0e0e4736']) assert.equal(masker().text(text), text);
   assert.equal(masker().text('doc 12345678909, 11222333000181, id 12345678901, 11222333000182'), `doc ${MASK}, ${MASK}, id 12345678901, 11222333000182`);
+  // Placeholders written at ingestion stay visible.
+  for (const text of ['{"token":"[removed]","a":1}','password=***','{"password":"REDACTED"}']) assert.equal(masker().text(text), text);
+  assert.equal(mask({_source:{labels:{token:'[removed]'}}})._source.labels.token, '[removed]');
+  assert.equal(masker().text('{"token":"[removed] s3cr3t-value"}'), `{"token":"${MASK}"}`);
   // Long input without matches must not backtrack.
   const started = performance.now();
   masker().text('a-'.repeat(200000) + '\\'.repeat(50000) + '"'.repeat(20000));

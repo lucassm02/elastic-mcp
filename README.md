@@ -305,7 +305,7 @@ These tools change the cluster. They stay off until you add `ELASTICSEARCH_WRITE
 | --- | --- |
 | `forcemerge` | `index`, and either `onlyExpungeDeletes` (default) or `maxNumSegments`. |
 | `delete_by_query` | `index`, `query`, `conflicts` (`abort` or `proceed`, required), and optionally `maxDocs` and `requestsPerSecond`. |
-| `put_pipeline` | `name` and the complete `definition`. |
+| `put_pipeline` | `name` and the complete `definition`. Optionally `sampleIndex`, `sampleQuery` and `sampleSize` (1–10, default 3) in the preview. |
 | `put_ilm_policy` | `name` and the complete `definition`, with `phases`. |
 
 1. **Preview.** `prepareMaintenance` changes nothing. It returns the concrete indices, matching document counts or the current and proposed definitions, warnings, and an `execute` object. `refused` lists each excluded index with the reason.
@@ -323,6 +323,17 @@ The tools refuse:
 - Definitions that changed after the preview, are identical to the current one, or hold a masked value.
 
 A deletion never removes more documents than the preview counted. It frees disk space only when segments are merged. `onlyExpungeDeletes` rewrites segments in which more than 10% of the documents are deleted (`index.merge.policy.expunge_deletes_allowed`), so it may return less than the estimate.
+
+With `sampleIndex`, the preview of a pipeline runs the proposal on the latest matching documents through the Elasticsearch simulate API, which stores nothing. `sample` shows each changed field before and after, with sensitive values masked, and reports documents that would fail or be dropped. This needs index `read`. For example, this processor removes a token from JSON stored as text and keeps the field as text, even when the JSON is truncated inside the token:
+
+```json
+{"gsub": {
+  "field": "labels.context",
+  "pattern": "(\"token\"\\s*:\\s*)\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+(?:\"|$)",
+  "replacement": "$1\"[removed]\"",
+  "ignore_missing": true
+}}
+```
 
 Saving a pipeline or policy replaces the whole definition. The response of an update includes `previousDefinition`, so you can restore it.
 

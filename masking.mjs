@@ -2,6 +2,8 @@ import {setting} from './config.mjs';
 
 // Masks sensitive values in tool output. It never changes what is stored in the cluster.
 export const MASK = '[masked]';
+// A value already replaced at ingestion is not a secret, and showing it confirms that the replacement worked.
+const placeholder = value => /^[\\"'\s]*(?:[[<(]?(?:removed|removido|redacted|masked|filtered)[\])>]?|\*{3,})[\\"'\s]*$/i.test(value);
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const plain = name => name.toLowerCase().replace(/[-_\s]/g, '');
 
@@ -115,7 +117,7 @@ export function createMasker({fields = list('MASK_FIELDS'), patterns = list('MAS
       const start = property.lastIndex, level = m[1].length;
       const end = valueEnd(text, start, level);
       const value = text.slice(start, end);
-      if (!sensitiveEmbedded(m[2], value) || ['','null','true','false',m[1] + '"' + m[1] + '"'].includes(value)) continue;
+      if (!sensitiveEmbedded(m[2], value) || placeholder(value) || ['','null','true','false',m[1] + '"' + m[1] + '"'].includes(value)) continue;
       output += text.slice(copied, start) + m[1] + '"' + MASK + m[1] + '"';
       copied = property.lastIndex = end;
       note(label);
@@ -133,7 +135,7 @@ export function createMasker({fields = list('MASK_FIELDS'), patterns = list('MAS
     result = result.replace(assignment, (match, name, separator, value) => {
       const bare = value.replace(/^["']|["']$/g, '');
       const word = plain(name);
-      if (allowed(name) || bare.includes(MASK) || /^(\?|\$\d*|:\w+|%s|null|none|true|false|)$/i.test(bare) || counter(word, bare)) return match;
+      if (allowed(name) || bare.includes(MASK) || placeholder(bare) || /^(\?|\$\d*|:\w+|%s|null|none|true|false|)$/i.test(bare) || counter(word, bare)) return match;
       // "invalid token: expired" is prose. A value after a colon must look like one.
       if (separator.includes(':') && /(token|credential)s?$/.test(word) && !/["'\d]/.test(value) && bare.length < 16) return match;
       note(label);
@@ -151,7 +153,7 @@ export function createMasker({fields = list('MASK_FIELDS'), patterns = list('MAS
   function hide(value, label) {
     if (Array.isArray(value)) return value.map(x => hide(x, label));
     if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, x]) => [k, k === 'bytes' && typeof x === 'number' ? x : hide(x, label)]));
-    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return value;
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean' || placeholder(value)) return value;
     note(label);
     return MASK;
   }
