@@ -4,6 +4,7 @@ import {inspectResources} from './diagnostics.mjs';
 import {withConnection, activeConnection, listConnections} from './config.mjs';
 import {investigate, getDependencies, analyzeDependencyImpact, modes} from './investigate.mjs';
 import {manageDashboard, manageRule} from './kibana-authoring.mjs';
+import {analyzeStorage} from './storage.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
 
 const string = {type:'string'};
@@ -54,6 +55,14 @@ const catalog = [
     columns:{type:'array',items:string,description:'Columns for indices, named as in _cat/indices.'},
     sort:{type:'string',description:'Order for indices as column:asc or column:desc. Defaults to store.size:desc.'},
     limit:integer,onlyErrors:{type:'boolean',description:'ilm_explain: only indices with an ILM error.'},onlyManaged:{type:'boolean',description:'ilm_explain: only indices managed by ILM.'}},['resource']),
+  tool('analyzeStorage','Measure storage per data stream and index: size, live and deleted documents, and estimated dead space. Optionally sample _source to weigh services, span types, fields and labels, compare with a saved measurement, and forecast when the disk fills. Never changes the cluster; save writes totals to a local file.',{
+    index:{type:'string',description:'Index or data stream pattern. Defaults to *.'},
+    sort:oneOf('size','dead','deletedPercent','deleted','docs'),limit:integer,
+    breakdown:{type:'boolean',description:'Sample documents to estimate the weight of _source by service, event, field and label.'},
+    sampleDocuments:{type:'integer',description:'Approximate documents to sample, 100-50000. Defaults to 2000. Larger samples take longer.'},
+    since:{type:'string',description:'Start of the sampled window, ISO 8601 or date math.'},until:string,query:{type:'object',description:'Query DSL filter for the sample.'},
+    save:{type:'boolean',description:'Record this measurement in the user home directory for later comparison and forecast.'},
+    compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false),
   tool('kibana','Read Kibana resources in a space. Use rule_types, connectors and library items to prepare alert rules and dashboards. Supply id for one item.',{resource:oneOf('status','spaces','data_views','data_view','dashboards','dashboard','rules','rule','rule_types','connectors','library'),space:string,id:string,page:integer,perPage:integer},['resource']),
   tool('search','Run a Query DSL search with filters, aggregations, and field selection. Reduce size or narrow _source for large results.',{index:string,body:{type:'object'}},['index','body']),
   tool('logs','Read logs by time range, service, and phrase in message. Defaults to the last 15 minutes.',{index:string,since:string,until:string,service:string,text:string,size:integer}),
@@ -73,7 +82,7 @@ async function dispatch(req) {
     case 'tools/call': {
       const {name,arguments:args = {}} = req.params || {};
       if (!catalog.some(t => t.name === name)) throw Error('Ferramenta desconhecida.');
-      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,setTimeZone,listConnections}[name] ?? elastic[name];
+      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
         let data;

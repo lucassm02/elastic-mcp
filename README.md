@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 14 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 15 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -189,6 +189,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `getDependencies` | Find callers, destinations, and paths, with examples of outgoing calls and receiving transactions. |
 | `analyzeDependencyImpact` | Compare dependency edges across periods and relate downstream failures to entry transaction outcomes. |
 | `inspect` | Choose a `resource` from [Cluster diagnostics](#cluster-diagnostics). Use `index` to narrow index operations and `name` for policies, pipelines, repositories and nodes. |
+| `analyzeStorage` | Measure size, deleted documents and estimated dead space per data stream and index. See [Storage analysis](#storage-analysis). |
 | `kibana` | Choose `status`, `spaces`, `data_views`, `data_view`, `rules`, `rule`, `rule_types`, `connectors`, `dashboards`, `dashboard`, or `library`. Pass `id` for one resource and `space` to override the default. For rules, dashboard lists and library items, use `page` and `perPage` (default 20, maximum 100). |
 | `logs` | Filter by `index`, `since`, `until`, `service`, `text`, and `size`. |
 | `search` | Pass an `index` and a Query DSL `body`. Select fields with `_source` and summarize results with `aggs`. |
@@ -219,6 +220,20 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 
 Failed requests include the reason, root cause, shard failures and Painless `script_stack` sent by Elasticsearch, limited to about 2,000 characters. A 403 also names the privilege that is probably missing.
 
+## Storage analysis
+
+`analyzeStorage` never changes the cluster. It reports totals, then `dataStreams` and `indices` sorted by `sort` (`size`, `dead`, `deletedPercent`, `deleted` or `docs`) and capped by `limit`. Totals always cover every matching index.
+
+| Value | How it is obtained |
+| --- | --- |
+| `sizeBytes`, `primarySizeBytes`, `liveDocs`, `deletedDocs` | Exact, from index statistics. `sizeBytes` includes replicas. Document counts come from primary shards and include nested objects. |
+| `estimatedDeadBytes` | Estimated as size × deleted / (live + deleted) for each index. Earlier versions of updated documents also count as deleted. The space returns when segments are merged. |
+| `sourceBreakdown` | Estimated. Set `breakdown: true` to sample about `sampleDocuments` documents (default 2,000) and weigh services, span types, fields and labels. Lengths are characters of `_source` before compression, not disk usage. The response reports the actual sample size. |
+
+Narrow the sample with `since`, `until` and `query`. Sampling reads `_source`, so larger samples take longer. It uses the `random_sampler` aggregation, a technical preview feature in Elasticsearch.
+
+Set `save: true` to record the totals. Later calls can use `compareWith` (`previous`, `oldest` or a timestamp) with the same `index`. After three measurements spanning at least one day, `forecast` estimates the days until the disk reaches 90% and 100% with a linear trend. Measurements stay in `.elastic-mcp-storage` in your home directory, one file per connection and cluster address with owner-only permissions (on Windows, those of your profile). They hold totals and data stream names, never documents or credentials.
+
 ### Required privileges
 
 | Feature | Privilege |
@@ -228,6 +243,7 @@ Failed requests include the reason, root cause, shard failures and Painless `scr
 | `indices` | Cluster `monitor` and index `monitor` |
 | `segments`, `index_stats` | Index `monitor` |
 | `mappings`, `settings`, `resolve`, `data_streams`, `ilm_explain` | Index `view_index_metadata` |
+| `analyzeStorage` | Index `view_index_metadata` and `monitor`. Add index `read` for `breakdown` and cluster `monitor` for disk use and forecast. |
 | `ilm_policy` | Cluster `read_ilm` |
 | `snapshots` | Cluster `read_slm` for policies and `monitor_snapshot` for snapshots. With only one of them, the response has that half and an `errors` entry. |
 | `ingest_pipelines` | Cluster `read_pipeline` |
@@ -414,6 +430,7 @@ node ./tests/investigation-test.mjs
 node ./tests/test-elastic.mjs
 node ./tests/config-test.mjs
 node ./tests/diagnostics-test.mjs
+node ./tests/storage-test.mjs
 ```
 
 ## Troubleshooting
