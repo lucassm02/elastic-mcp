@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 19 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, `kibana-authoring.mjs` for authoring, or `maintenance.mjs` for cluster maintenance. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 20 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, `kibana-authoring.mjs` for authoring, `maintenance.mjs` for cluster maintenance, or `backup.mjs` for configuration backups. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -76,6 +76,7 @@ One connection is active at a time, and `activeConnection` in the file says whic
 | `elastic-mcp use <name>` | Make a connection active. |
 | `elastic-mcp test [name]` | Check authentication against Elasticsearch and Kibana. |
 | `elastic-mcp remove <name>` | Delete a connection. Activate another before removing the active one. |
+| `elastic-mcp backup`, `backups`, `verify`, `restore` | Save and restore configuration. See [Configuration backup](#configuration-backup). |
 
 A file without `connections`, with the properties at the top level, keeps working as a single connection named `default`. Adding a second connection converts it and preserves its values.
 
@@ -99,7 +100,7 @@ Add the following properties to your connection. With `connections`, all of them
 | --- | --- |
 | `KIBANA_SPACE` | Default space for Kibana resources. Supply `space` on an individual read or write to override it, including `"default"` when your configured space is different. Use `kibana` with `resource: "spaces"` to list accessible spaces. Elasticsearch searches use index privileges independently of Kibana spaces. |
 | `KIBANA_WRITE_ACCESS` | `read` (default), `rules`, `dashboards`, or `all` (both authoring tools). The named setting only activates operations in this client. Kibana must separately authorize the identity in the target space. |
-| `ELASTICSEARCH_WRITE_ACCESS` | `read` (default), `all`, or a comma-separated list of `forcemerge`, `delete_by_query`, `put_pipeline` and `put_ilm_policy`. Enables [cluster maintenance](#cluster-maintenance). `KIBANA_WRITE_ACCESS` never enables it. |
+| `ELASTICSEARCH_WRITE_ACCESS` | `read` (default), `all`, or a comma-separated list of `forcemerge`, `delete_by_query`, `put_pipeline`, `put_ilm_policy` and `restore`. Enables [cluster maintenance](#cluster-maintenance) and, with `restore`, [restoring a backup](#configuration-backup). `KIBANA_WRITE_ACCESS` never enables it. |
 | `ELASTICSEARCH_TIMEOUT_SECONDS` | Limit for each Elasticsearch request, 5–300 (default 60). See [Heavy queries](#heavy-queries). |
 | `MASK_FIELDS`, `MASK_PATTERNS`, `MASK_ALLOW_FIELDS` | Adjust [sensitive data masking](#sensitive-data-masking). |
 | `FORCEMERGE_MAX_DISK_PERCENT` | Disk use at which force merges are refused, 1–90 (default 80). |
@@ -203,6 +204,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `prepareMaintenance` | Dry run of a [maintenance operation](#cluster-maintenance). Returns the preview and a confirmation token. |
 | `executeMaintenance` | Run a previewed operation with its token. |
 | `manageTask` | Follow a maintenance task, or cancel a delete by query. |
+| `configBackup` | `create`, `list`, `verify` or `compare` a [configuration backup](#configuration-backup) on this machine. Never writes to the cluster. |
 | `closeCursor` | Pass the cursor’s `pit` to release an unfinished read. |
 
 ## Cluster diagnostics
@@ -337,6 +339,45 @@ With `sampleIndex`, the preview of a pipeline runs the proposal on the latest ma
 
 Saving a pipeline or policy replaces the whole definition. The response of an update includes `previousDefinition`, so you can restore it.
 
+## Configuration backup
+
+Save the configuration of a cluster to your machine, and restore it to the same cluster or to another one. A backup holds no documents, so it complements snapshots and does not replace them.
+
+```bash
+elastic-mcp backup
+elastic-mcp backups
+elastic-mcp restore prod-20260115T093000000Z --connection staging --dry-run
+```
+
+| Section | Contents |
+| --- | --- |
+| `ilm_policies`, `ingest_pipelines` | Every policy and pipeline |
+| `component_templates`, `index_templates`, `legacy_templates` | Every template |
+| `indices` | Settings, mappings and aliases of open indices outside data streams. Hidden and system indices are left out. |
+| `spaces` | Kibana spaces |
+| `kibana` | Data views, dashboards, visualizations, Lens, maps, saved searches and queries, tags, links, annotation groups, Canvas, connectors and rules of every space. Objects managed by Elastic are left out. |
+
+`backup` accepts `--connection`, `--only` with comma-separated sections, and `--out` with a directory. Backups go to `.elastic-mcp-backups` in your home directory, with owner-only permissions on Linux. Elasticsearch definitions are one JSON file each, convenient to compare or keep in Git, and Kibana objects are NDJSON. `manifest.json` lists the counts and a SHA-256 checksum per file. `verify` checks them. A section that cannot be read is reported, the backup is marked incomplete, and the command exits with status 1.
+
+The files are **not encrypted**. Kibana omits connector secrets and rule API keys, but a definition can hold a credential written in it. Keep the files private.
+
+A Kibana export is built in Kibana's memory, and exporting a whole space at once can crash a small instance. The command lists the objects first, exports 20 at a time, and stops at the first failure. Use `--only` to leave `kibana` out.
+
+`restore` compares the backup with the target, prints what it would write, and asks you to type the connection name. `--dry-run` stops after the comparison. Then it compares again and leaves alone anything that changed meanwhile.
+
+- Missing items are created. Items that differ are kept unless you add `--overwrite`. Before overwriting, the current configuration of those sections is saved as a new backup, and the restore stops if that fails.
+- `--only` limits the sections, and `--name 'logs-*'` the items. Letter case is ignored. For Kibana, the pattern matches `type/id` or the title.
+- Definitions managed by Elastic, or whose name starts with a dot, are left alone unless you add `--include-managed`.
+- `indices` are restored only with `--only indices`. They are created empty and without their ILM policy. An existing index or space is never changed.
+- Existing connectors are never replaced, because that would erase their secrets. New connectors need their secrets entered again.
+- Restored rules start disabled, including rules that are overwritten.
+- Nothing is deleted. Items that exist only in the target stay there.
+- The target must run the same Elasticsearch version or a later one.
+
+Restoring needs `ELASTICSEARCH_WRITE_ACCESS` with `restore` or `all`, and `KIBANA_WRITE_ACCESS` set to `all` for spaces and Kibana objects. In a chat, `configBackup` creates, lists, verifies and compares backups. It cannot restore: that runs only in the terminal.
+
+SLM policies, snapshot repositories, enrich policies, cluster settings, users and roles are not included. A pipeline that uses an enrich policy needs that policy in the target first.
+
 ### Required privileges
 
 | Feature | Privilege |
@@ -354,6 +395,8 @@ Saving a pipeline or policy replaces the whole definition. The response of an up
 | `ilm_policy`, preview of `put_ilm_policy` | Cluster `read_ilm` |
 | `snapshots` | Cluster `read_slm` for policies and `monitor_snapshot` for snapshots. With only one of them, the response has that half and an `errors` entry. |
 | `ingest_pipelines`, preview of `put_pipeline` | Cluster `read_pipeline` |
+| `backup` and comparisons | Cluster `monitor`, `read_ilm`, `read_pipeline` and `manage_index_templates`, index `view_index_metadata`, and read access to the Kibana features, saved objects management, rules and connectors |
+| `restore` | The privileges above, plus cluster `manage_ilm`, `manage_ingest_pipelines` and `manage_index_templates`, index `create_index` and `manage` for `indices`, and Kibana write access to spaces and the imported objects |
 
 ## Chat examples
 

@@ -23,11 +23,14 @@ export function indexPath(value) {
   return value;
 }
 
-async function request(service, method, path, body) {
+// raw returns the response text, for exports whose lines must be stored exactly as sent.
+async function request(service, method, path, body, {raw = false} = {}) {
   const base = setting(service + '_URL');
   if (!base) throw Error('Configure ' + service + '_URL.');
   const url = serviceUrl(base);
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  // fetch sets the multipart boundary of a form by itself.
+  const form = body instanceof FormData;
+  const headers = { ...(!form && {'Content-Type': 'application/json'}), Accept: raw ? '*/*' : 'application/json' };
   if (service === 'ELASTICSEARCH') headers['X-Opaque-Id'] = clientId;
   if (service === 'KIBANA' && method !== 'GET') headers['kbn-xsrf'] = 'elastic-mcp';
   const key = setting(service + '_API_KEY');
@@ -49,7 +52,7 @@ async function request(service, method, path, body) {
   try {
     res = await fetch(url.href.replace(/\/$/, '') + path, {
       method, headers, redirect: 'error', signal: AbortSignal.timeout(seconds * 1000),
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined || form ? body : JSON.stringify(body)
     });
   } catch (err) {
     throw failure(err);
@@ -60,10 +63,10 @@ async function request(service, method, path, body) {
     throw Object.assign(Error(service + ' HTTP ' + res.status + ' ' + errorDetail(detail, [key, password, headers.Authorization]) + hint), {status:res.status});
   }
   if (res.status === 204) return null;
-  try { return await res.json(); }
-  catch (err) { throw err.name === 'TimeoutError' ? failure(err) : Error(service + ': the response is not valid JSON.'); }
+  try { return raw ? await res.text() : await res.json(); }
+  catch (err) { throw err.name === 'TimeoutError' ? failure(err) : Error(service + ': the response is not valid JSON or ended early.'); }
 }
-export const es = (method, path, body) => request('ELASTICSEARCH', method, path, body);
+export const es = (method, path, body, options) => request('ELASTICSEARCH', method, path, body, options);
 export {field, durationMs, defaultIndices, setting, activeConnection, withConnection, listConnections};
 export {inspect} from './diagnostics.mjs';
 export function segment(x) {
@@ -73,7 +76,7 @@ export function segment(x) {
 export function spacePath(space = setting('KIBANA_SPACE') || 'default') {
   return space === 'default' ? '' : '/s/' + segment(space);
 }
-export const kibanaRequest = (space, method, path, body) => request('KIBANA',method,spacePath(space)+path,body);
+export const kibanaRequest = (space, method, path, body, options) => request('KIBANA',method,spacePath(space)+path,body,options);
 export function kibana({resource, space, id, page = 1, perPage = 20}) {
   const prefix = spacePath(space);
   if (resource === 'status') return request('KIBANA','GET','/api/status');

@@ -35,3 +35,5 @@ jobs:
         run: node tests/async-search-test.mjs
       - name: Test cluster maintenance
         run: node tests/maintenance-test.mjs
+      - name: Test configuration backup and restore
+        run: node tests/backup-test.mjs

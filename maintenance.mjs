@@ -10,18 +10,22 @@ const tokenMinutes = 5;
 const highWatermarkPercent = 90;
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 
-function requireAccess(operation) {
-  if (!operations.includes(operation)) throw Error('Choose operation from: ' + operations.join(', '));
+export function requireWriteAccess(operation) {
   const access = String(setting('ELASTICSEARCH_WRITE_ACCESS') ?? 'read').split(',').map(x => x.trim());
   if (!access.includes('all') && !access.includes(operation)) {
     throw Error('This operation requires ELASTICSEARCH_WRITE_ACCESS=' + operation + ' or all in the connection. Current setting: ' + access.join(',') + '. KIBANA_WRITE_ACCESS does not grant it.');
   }
 }
 
+function requireAccess(operation) {
+  if (!operations.includes(operation)) throw Error('Choose operation from: ' + operations.join(', '));
+  requireWriteAccess(operation);
+}
+
 // Property order does not change a definition, so it must not change its digest.
 const canonical = value => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
   : isObject(value) ? '{' + Object.keys(value).filter(k => value[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}' : JSON.stringify(value ?? null);
-const digest = value => createHash('sha256').update(canonical(value)).digest('hex');
+export const digest = value => createHash('sha256').update(canonical(value)).digest('hex');
 const binding = (operation, args) => digest({connection:activeConnection(), url:setting('ELASTICSEARCH_URL'), operation, args});
 
 // Tokens live in this process only, so a restart invalidates them.
@@ -225,8 +229,8 @@ async function planDeletion(input, indices) {
 }
 
 // Set by Elasticsearch and refused when sent back.
-const systemKeys = ['created_date','created_date_millis','modified_date','modified_date_millis'];
-const without = (value, keys) => value && Object.fromEntries(Object.entries(value).filter(([k]) => !keys.includes(k)));
+export const systemKeys = ['created_date','created_date_millis','modified_date','modified_date_millis'];
+export const without = (value, keys) => value && Object.fromEntries(Object.entries(value).filter(([k]) => !keys.includes(k)));
 async function existing(path, name) {
   try { return Object.entries(await es('GET', path)).find(([key]) => key === name)?.[1] ?? null; }
   catch (err) { if (err.status === 404) return null; throw err; }
@@ -236,7 +240,7 @@ function flatten(value, path = '', found = new Map()) {
   else if (value !== undefined) found.set(path, value);
   return found;
 }
-function changes(current, proposed) {
+export function changes(current, proposed) {
   const before = flatten(current ?? {}), after = flatten(proposed), rows = [];
   for (const path of new Set([...before.keys(), ...after.keys()])) {
     if (path === '' || canonical(before.get(path)) === canonical(after.get(path)) && before.has(path) === after.has(path)) continue;

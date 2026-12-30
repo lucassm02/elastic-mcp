@@ -4,8 +4,10 @@ import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import { parseArgs } from 'node:util';
 import { configPath, readConfig, connectionNames, activeName, namePattern, serviceUrl, withConnection, listConnections } from './config.mjs';
 import { es, kibana } from './elastic.mjs';
+import { sections, createBackup, listBackups, verifyBackup, backupPath, planRestore, summarizePlan, checkRestoreAccess, applyRestore } from './backup.mjs';
 
 const usage = `Usage: elastic-mcp [command]
 
@@ -15,7 +17,16 @@ const usage = `Usage: elastic-mcp [command]
   list                 Show connections without credentials
   use <name>           Make this the active connection, the one every tool uses
   test [name]          Check authentication against Elasticsearch and Kibana
-  remove <name>        Delete a connection`;
+  remove <name>        Delete a connection
+
+  backup               Save pipelines, ILM policies, templates, index settings and Kibana objects to this machine
+                       [--connection name] [--only sections] [--out directory]
+  backups              List the backups on this machine
+  verify <backup>      Check the files of a backup against its checksums
+  restore <backup>     Compare a backup with a cluster, then ask before writing
+                       [--connection name] [--only sections] [--name pattern] [--overwrite] [--include-managed] [--dry-run]
+
+  <backup> is an id shown by backups, or a directory. Sections: ${sections.join(', ')}`;
 
 const file = configPath();
 
@@ -226,14 +237,85 @@ async function test(name) {
   });
 }
 
-const [command = 'add', first, second] = process.argv.slice(2);
-const commands = {add, init, list, use, remove, test, import:importFile};
+const text = {type:'string'}, flag = {type:'boolean', default:false};
+// Refuses unknown options, so that a mistyped --dry-run never starts a restore.
+function options(args, accepted, positionals = 0) {
+  const parsed = parseArgs({args, options:accepted, allowPositionals:true});
+  if (parsed.positionals.length !== positionals) throw Error(usage);
+  const {only, ...values} = parsed.values;
+  return {...values, ...(only && {only:only.split(',').map(s => s.trim())}), backup:parsed.positionals[0]};
+}
+const megabytes = bytes => (bytes / 1e6).toFixed(1) + ' MB';
+// A directory needs a separator in its name, so that an id is never read from the current directory by accident.
+const locate = backup => /[\\/]/.test(backup) ? resolve(backup) : backupPath(backup);
+
+async function backup(...args) {
+  const {connection, only, out} = options(args, {connection:text, only:text, out:text});
+  await withConnection(connection, async () => {
+    const result = await createBackup({only, directory:out, progress:(section, outcome) => console.log(section + ': ' + outcome)});
+    console.log('\nSaved ' + result.path + ' (' + megabytes(result.bytes) + ') from cluster ' + result.cluster.name + '.');
+    for (const note of result.notes) console.log(note);
+    console.log('The files are not encrypted and can hold credentials written in definitions. Keep them private.');
+    if (!result.complete) {
+      console.error('INCOMPLETE BACKUP:\n' + result.problems.map(p => '  ' + p.section + ': ' + p.error).join('\n'));
+      process.exitCode = 1;
+    }
+  });
+}
+function backups(...args) {
+  options(args, {});
+  const found = listBackups();
+  console.log(found.directory);
+  for (const b of found.backups) console.log('  ' + b.id + (b.error ? '  ' + b.error : '  cluster=' + b.cluster.name + '  version=' + b.cluster.version + '  ' + megabytes(b.bytes) + (b.complete ? '' : '  INCOMPLETE')));
+}
+function verify(...args) {
+  const result = verifyBackup(locate(options(args, {}, 1).backup));
+  for (const {file, problem} of result.damaged) console.log(problem + ': ' + file);
+  for (const p of result.problems) console.log('not saved: ' + p.section + ' (' + p.error + ')');
+  console.log(result.checkedFiles + ' files checked. ' + (result.intact ? 'Intact' : 'DAMAGED') + (result.complete ? '.' : ', but the backup is incomplete.'));
+  if (!result.intact || !result.complete) process.exitCode = 1;
+}
+async function restore(...args) {
+  const {connection, backup:source, 'dry-run':dryRun, 'include-managed':includeManaged, ...rest} = options(args,
+    {connection:text, only:text, name:text, overwrite:flag, 'include-managed':flag, 'dry-run':flag}, 1);
+  const path = locate(source), choices = {...rest, includeManaged};
+  await withConnection(connection, async () => {
+    const plan = await planRestore(path, choices), shown = summarizePlan(plan, 200), {target} = plan;
+    console.log('Backup: ' + plan.backup.id + ', from cluster ' + plan.backup.cluster.name);
+    console.log('Target: connection ' + target.connection + ', cluster ' + target.name + ' ' + target.version + (plan.sameCluster ? ' (the same cluster)' : ' (ANOTHER cluster)'));
+    for (const [section, n] of Object.entries(shown.summary)) console.log('  ' + section + ': ' + Object.entries(n).map(([status, count]) => count + ' ' + status).join(', '));
+    for (const c of shown.changes) {
+      console.log(c.status.toUpperCase() + ' ' + c.section + ' ' + (c.space ? '[' + c.space + '] ' : '') + c.name + (c.title ? ' "' + c.title + '"' : '') + (c.reason ? ' (' + c.reason + ')' : ''));
+      if (c.changedPaths) console.log('    ' + c.changedPaths.join(', ') + (c.changedPathCount > c.changedPaths.length ? ', and ' + (c.changedPathCount - c.changedPaths.length) + ' more' : ''));
+    }
+    if (shown.truncated) console.log('... and ' + (shown.changesTotal - shown.changes.length) + ' more.');
+    if (shown.managedKept) console.log(shown.managedKept + ' items managed by Elastic differ or are missing, and are left alone.');
+    for (const warning of shown.warnings) console.log('WARNING: ' + warning);
+    const count = plan.items.filter(i => ['create','overwrite'].includes(i.status)).length;
+    if (!count) return console.log('Nothing to restore.');
+    if (dryRun) return console.log('Dry run. ' + count + ' items would be written.');
+    checkRestoreAccess(plan);
+    const {ask, close} = terminal();
+    let answer;
+    try { answer = await ask('Type "' + target.connection + '" to write ' + count + ' items to cluster ' + target.name); }
+    finally { close(); }
+    if (answer !== target.connection) throw Error('Not confirmed. Nothing was changed.');
+    const result = await applyRestore(path, choices, plan, {progress:(item, error) =>
+      console.log((error ? 'FAILED ' : 'ok ') + item.section + ' ' + item.name + (error ? ': ' + error : ''))});
+    if (result.previousConfiguration) console.log('The previous configuration was saved to ' + result.previousConfiguration);
+    console.log(result.applied.length + ' written, ' + result.failed.length + ' failed.');
+    if (result.failed.length) process.exitCode = 1;
+  });
+}
+
+const [command = 'add', ...rest] = process.argv.slice(2);
+const commands = {add, init, list, use, remove, test, import:importFile, backup, backups, verify, restore};
 if (['help', '-h', '--help'].includes(command)) console.log(usage);
 else if (!Object.hasOwn(commands, command)) {
   console.error(usage);
   process.exitCode = 1;
 } else {
-  try { await commands[command](first, second); }
+  try { await commands[command](...rest); }
   catch (err) {
     console.error(err.message);
     process.exitCode = 1;

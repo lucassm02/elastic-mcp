@@ -8,6 +8,7 @@ import {analyzeStorage} from './storage.mjs';
 import {prepareMaintenance, executeMaintenance, manageTask, operations as maintenanceOperations} from './maintenance.mjs';
 import {createMasker, annotateAggregations, stripAnnotations} from './masking.mjs';
 import {asyncSearch} from './async-search.mjs';
+import {configBackup, sections as backupSections} from './backup.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
 
 const string = {type:'string'};
@@ -92,6 +93,13 @@ const catalog = [
   tool('executeMaintenance','Run the operation previewed by prepareMaintenance. Show the preview to the user and get approval first, then pass its execute object unchanged. Refused without a valid token, with wildcards, or when the cluster no longer passes the checks. Deletions and force merges cannot be undone.',{
     ...maintenanceInputs,indices:{type:'array',items:string,description:'Concrete index names from the preview.'},confirmationToken:string},['operation','confirmationToken'],false,{destructiveHint:true,idempotentHint:false}),
   tool('manageTask','Follow a task started by executeMaintenance, or cancel a delete by query. Force merges cannot be cancelled.',{operation:oneOf('status','cancel'),task:taskReference},['operation','task'],false,{destructiveHint:false}),
+  tool('configBackup','Back up cluster configuration to this machine and check it: ingest pipelines, ILM policies, templates, settings and mappings of standalone indices, and Kibana spaces, dashboards, data views, connectors and rules. Holds no documents. create writes local files only, list and verify read them, and compare shows what a restore to the active connection would create or overwrite. This tool never writes to the cluster: the user restores with the elastic-mcp restore command in a terminal.',{
+    operation:oneOf('create','list','verify','compare'),
+    backup:{type:'string',description:'verify and compare: the backup id returned by create or list.'},
+    only:{type:'array',items:oneOf(...backupSections),description:'create and compare: limit to these sections.'},
+    name:{type:'string',description:'compare: exact name or pattern with *. For Kibana, type/id or title.'},
+    overwrite:{type:'boolean',description:'compare: show items that differ as overwrites.'},
+    includeManaged:{type:'boolean',description:'compare: include definitions managed by Elastic.'},limit:integer},['operation'],false,{destructiveHint:false}),
   tool('kibana','Read Kibana resources in a space. Use rule_types, connectors and library items to prepare alert rules and dashboards. Supply id for one item.',{resource:oneOf('status','spaces','data_views','data_view','dashboards','dashboard','rules','rule','rule_types','connectors','library'),space:string,id:string,page:integer,perPage:integer},['resource']),
   tool('search','Run a Query DSL search with filters, aggregations, and field selection. Reduce size or narrow _source for large results.',{index:string,body:{type:'object'}},['index','body']),
   tool('asyncSearch','Run a heavy Query DSL search in the background. submit returns a search object; pass it to status, result, and delete. Delete the search when done, or to cancel it.',{
@@ -116,7 +124,7 @@ async function dispatch(req) {
     case 'tools/call': {
       const {name,arguments:args = {}} = req.params || {};
       if (!catalog.some(t => t.name === name)) throw Error('Ferramenta desconhecida.');
-      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,prepareMaintenance,executeMaintenance,manageTask,setTimeZone,listConnections}[name] ?? elastic[name];
+      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,prepareMaintenance,executeMaintenance,manageTask,configBackup,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
         const {unmasked:optOut,timeoutSeconds:limit,...input}=args;

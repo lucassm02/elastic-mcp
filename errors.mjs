@@ -42,6 +42,8 @@ const writePrivileges = [
   [/\/_delete_by_query/, 'index "read" and "delete"'],
   [/^\/_ingest\/pipeline\/(?!_simulate)/, 'cluster "manage_ingest_pipelines"'],
   [/^\/_ilm\/policy/, 'cluster "manage_ilm", and index "manage" on the indices the policy manages'],
+  [/^\/_(component_template|index_template|template)\//, 'cluster "manage_index_templates"'],
+  [/^\/[^_/][^/]*$/, 'index "create_index", and "manage" for aliases'],
   [/^\/_tasks\/.*_cancel/, 'cluster "cancel_task"']
 ];
 const privileges = [
@@ -52,6 +54,7 @@ const privileges = [
   [/^\/_slm\//, 'cluster "read_slm"'],
   [/^\/_snapshot/, 'cluster "monitor_snapshot"'],
   [/^\/_ingest\/pipeline/, 'cluster "read_pipeline"'],
+  [/^\/_(component_template|index_template|template)\b/, 'cluster "manage_index_templates"'],
   [/\/_(segments|stats)\b/, 'index "monitor"'],
   [/^\/_(data_stream|resolve)\b|\/_(mapping|settings|alias)\b/, 'index "view_index_metadata"'],
   [/\/_async_search/, 'index "read" to submit. Only the credential that submitted a search can read it'],

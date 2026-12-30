@@ -15,12 +15,12 @@ export async function mockCluster(answer) {
     let input = '';
     for await (const part of req) input += part;
     const url = new URL(req.url, 'http://mock');
-    const call = {method:req.method, url:req.url, path:decodeURIComponent(url.pathname), params:url.searchParams, body:input ? JSON.parse(input) : undefined, req, res};
+    const call = {method:req.method, url:req.url, path:decodeURIComponent(url.pathname), text:input, params:url.searchParams, body:!input ? undefined : /json/.test(req.headers['content-type']) ? JSON.parse(input) : input, req, res};
     calls.push(call);
     const result = await answer(call);
     if (res.destroyed) return;
     if (result?.status) { res.writeHead(result.status); res.end(JSON.stringify(result.json ?? {})); return; }
-    res.end(JSON.stringify(result ?? {ok:true}));
+    res.end(typeof result === 'string' ? result : JSON.stringify(result ?? {ok:true}));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
