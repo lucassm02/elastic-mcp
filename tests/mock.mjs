@@ -19,7 +19,7 @@ export async function mockCluster(answer) {
     calls.push(call);
     const result = await answer(call);
     if (res.destroyed) return;
-    if (result?.status) { res.writeHead(result.status); res.end(JSON.stringify(result.json ?? {})); return; }
+    if (Number.isInteger(result?.status)) { res.writeHead(result.status); res.end(JSON.stringify(result.json ?? {})); return; }
     res.end(typeof result === 'string' ? result : JSON.stringify(result ?? {ok:true}));
   });
   server.listen(0, '127.0.0.1');

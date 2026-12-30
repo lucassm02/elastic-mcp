@@ -37,3 +37,5 @@ jobs:
         run: node tests/maintenance-test.mjs
       - name: Test configuration backup and restore
         run: node tests/backup-test.mjs
+      - name: Test health analysis
+        run: node tests/health-test.mjs

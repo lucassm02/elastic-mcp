@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 20 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, `kibana-authoring.mjs` for authoring, `maintenance.mjs` for cluster maintenance, or `backup.mjs` for configuration backups. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 21 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, `kibana-authoring.mjs` for authoring, `maintenance.mjs` for cluster maintenance, or `backup.mjs` for configuration backups. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -194,6 +194,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `getDependencies` | Find callers, destinations, and paths, with examples of outgoing calls and receiving transactions. |
 | `analyzeDependencyImpact` | Compare dependency edges across periods and relate downstream failures to entry transaction outcomes. |
 | `inspect` | Choose a `resource` from [Cluster diagnostics](#cluster-diagnostics). Use `index` to narrow index operations and `name` for policies, pipelines, repositories and nodes. |
+| `analyzeHealth` | Diagnose the cluster in one call, with findings by severity. See [Health analysis](#health-analysis). |
 | `analyzeStorage` | Measure size, deleted documents and estimated dead space per data stream and index. See [Storage analysis](#storage-analysis). |
 | `kibana` | Choose `status`, `spaces`, `data_views`, `data_view`, `rules`, `rule`, `rule_types`, `connectors`, `dashboards`, `dashboard`, or `library`. Pass `id` for one resource and `space` to override the default. For rules, dashboard lists and library items, use `page` and `perPage` (default 20, maximum 100). |
 | `logs` | Filter by `index`, `since`, `until`, `service`, `text`, and `size`. |
@@ -229,6 +230,23 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 `indices` returns `{total, returned, truncated, sort, sizes, indices}`. Earlier versions returned a bare array with rounded sizes. Row fields keep the `_cat/indices` names.
 
 Failed requests include the reason, root cause, shard failures and Painless `script_stack` sent by Elasticsearch, limited to about 2,000 characters. A 403 also names the privilege that is probably missing.
+
+## Health analysis
+
+`analyzeHealth` only reads statistics, never documents. It returns a `verdict`, `findings` sorted by severity with evidence and a suggested action, and the values behind them in `checks`.
+
+| Check | What it looks for |
+| --- | --- |
+| `healthReport` | Problems, causes and actions from the Elasticsearch health report, including disk limits and shard capacity |
+| `nodes` | Restarts, CPU, heap, garbage collection, thread pool queues and rejections, circuit breakers and indexing pressure. Also gives current search and indexing rates. |
+| `shards` | Unassigned shards with the reason for up to three of them, primary shards above 50 GB, and too many small shards |
+| `slowestPipelines` | Ingest pipelines by total time. Failing pipelines become findings that name the processor. |
+| `lifecycle`, `snapshots`, `tasks` | ILM errors, failed or missing snapshots, operations running for more than 10 minutes, and delayed cluster changes |
+| `kibana` | Overall status, memory and recent restarts |
+
+Most Elasticsearch counters start with the node. The tool reads them twice, `intervalSeconds` apart (2–60, default 10), and marks a finding as `current` when the problem was seen now. Otherwise it happened at some point since the node started. Run it at peak hours to catch problems that depend on load.
+
+`verdict` is `critical`, `warning`, `healthy`, or `incomplete` when nothing was found but a check could not run. `notChecked` lists those checks with the error. Dead space and the disk forecast are in [Storage analysis](#storage-analysis).
 
 ## Storage analysis
 
@@ -385,6 +403,7 @@ SLM policies, snapshot repositories, enrich policies, cluster settings, users an
 | Searches, async searches, logs, traces and investigations | Index `read`. An async search can be read and deleted by the credential that submitted it. |
 | `health`, `cluster_settings`, `allocation`, `tasks`, `node_stats` | Cluster `monitor` |
 | `indices` | Cluster `monitor` and index `monitor` |
+| `analyzeHealth` | Cluster `monitor` and `read_slm`, index `monitor` and `view_index_metadata`, and access to the Kibana status |
 | `segments`, `index_stats` | Index `monitor` |
 | `mappings`, `settings`, `resolve`, `data_streams`, `ilm_explain` | Index `view_index_metadata` |
 | `analyzeStorage` | Index `view_index_metadata` and `monitor`. Add index `read` for `breakdown` and cluster `monitor` for disk use and forecast. |

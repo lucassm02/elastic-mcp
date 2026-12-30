@@ -48,7 +48,7 @@ const writePrivileges = [
 ];
 const privileges = [
   [/^\/_cat\/(indices|shards)/, 'cluster "monitor" and index "monitor"'],
-  [/^\/_(cat\/allocation|cluster|nodes|tasks)\b/, 'cluster "monitor"'],
+  [/^\/_(cat\/allocation|cluster|nodes|tasks|health_report)\b/, 'cluster "monitor"'],
   [/^\/_ilm\/policy/, 'cluster "read_ilm"'],
   [/\/_ilm\/explain/, 'index "view_index_metadata"'],
   [/^\/_slm\//, 'cluster "read_slm"'],

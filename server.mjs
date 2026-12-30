@@ -8,6 +8,7 @@ import {analyzeStorage} from './storage.mjs';
 import {prepareMaintenance, executeMaintenance, manageTask, operations as maintenanceOperations} from './maintenance.mjs';
 import {createMasker, annotateAggregations, stripAnnotations} from './masking.mjs';
 import {asyncSearch} from './async-search.mjs';
+import {analyzeHealth} from './health.mjs';
 import {configBackup, sections as backupSections} from './backup.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
 
@@ -37,7 +38,7 @@ function rejectOtherConnection(requested) {
 }
 // Tools that return documents or field values. Their output is masked unless the call opts out.
 const masked = new Set(['investigate','getDependencies','analyzeDependencyImpact','analyzeTrace','inspect','search','logs','tracePage','asyncSearch']);
-const timed = new Set([...masked,'analyzeStorage']);
+const timed = new Set([...masked,'analyzeStorage','analyzeHealth']);
 timed.delete('asyncSearch');
 const timeoutSeconds = {type:'integer',description:'Time limit for each Elasticsearch request, 5-300. Defaults to ELASTICSEARCH_TIMEOUT_SECONDS or 60.'};
 const unmasked = {type:'boolean',description:'Return credentials and personal data unmasked. Use only when the user asks for the original values.'};
@@ -77,6 +78,8 @@ const catalog = [
     columns:{type:'array',items:string,description:'Columns for indices, named as in _cat/indices.'},
     sort:{type:'string',description:'Order for indices as column:asc or column:desc. Defaults to store.size:desc.'},
     limit:integer,onlyErrors:{type:'boolean',description:'ilm_explain: only indices with an ILM error.'},onlyManaged:{type:'boolean',description:'ilm_explain: only indices managed by ILM.'}},['resource']),
+  tool('analyzeHealth','Diagnose the cluster in one read-only call. Combines the Elasticsearch health report with node load, thread pool queues and rejections, circuit breakers, indexing pressure, shards with the reason they are unassigned, failing or slow ingest pipelines, ILM errors, snapshots, long tasks and Kibana. Reads the counters twice to tell current problems from past ones. Returns findings by severity with evidence and a suggested action. Check notChecked before calling the cluster healthy.',{
+    intervalSeconds:{type:'integer',description:'Seconds between the two readings, 2-60. Defaults to 10.'}}),
   tool('analyzeStorage','Measure storage per data stream and index: size, live and deleted documents, and estimated dead space. Optionally sample _source to weigh services, span types, fields and labels, compare with a saved measurement, and forecast when the disk fills. Never changes the cluster; save writes totals to a local file.',{
     index:{type:'string',description:'Index or data stream pattern. Defaults to *.'},
     sort:oneOf('size','dead','deletedPercent','deleted','docs'),limit:integer,
@@ -124,7 +127,7 @@ async function dispatch(req) {
     case 'tools/call': {
       const {name,arguments:args = {}} = req.params || {};
       if (!catalog.some(t => t.name === name)) throw Error('Ferramenta desconhecida.');
-      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,prepareMaintenance,executeMaintenance,manageTask,configBackup,setTimeZone,listConnections}[name] ?? elastic[name];
+      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,analyzeHealth,prepareMaintenance,executeMaintenance,manageTask,configBackup,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
         const {unmasked:optOut,timeoutSeconds:limit,...input}=args;
