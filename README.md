@@ -237,7 +237,7 @@ Failed requests include the reason, root cause, shard failures and Painless `scr
 | Value | How it is obtained |
 | --- | --- |
 | `sizeBytes`, `primarySizeBytes`, `liveDocs`, `deletedDocs` | Exact, from index statistics. `sizeBytes` includes replicas. Document counts come from primary shards and include nested objects. |
-| `estimatedDeadBytes` | Estimated as size × deleted / (live + deleted) for each index. Earlier versions of updated documents also count as deleted. The space returns when segments are merged. |
+| `estimatedDeadBytes` | Estimated as size × deleted / (live + deleted) for each index. Earlier versions of updated documents also count as deleted, and so does the small marker that each recent deletion leaves, so the estimate can be too high. The space returns when segments are merged. |
 | `sourceBreakdown` | Estimated. Set `breakdown: true` to sample about `sampleDocuments` documents (default 2,000) and weigh services, span types, fields and labels. Lengths are characters of `_source` before compression, not disk usage. The response reports the actual sample size. |
 
 Narrow the sample with `since`, `until` and `query`. Sampling reads `_source`, so larger samples take longer. It uses the `random_sampler` aggregation, a technical preview feature in Elasticsearch.
@@ -324,7 +324,7 @@ The tools refuse:
 - Deletions whose query matches every document.
 - Definitions that changed after the preview, are identical to the current one, or hold a masked value.
 
-A deletion never removes more documents than the preview counted. It frees disk space only when segments are merged. `onlyExpungeDeletes` rewrites segments in which more than 10% of the documents are deleted (`index.merge.policy.expunge_deletes_allowed`), so it may return less than the estimate.
+A deletion never removes more documents than the preview counted. It frees disk space only when segments are merged. `onlyExpungeDeletes` rewrites segments in which more than 10% of the documents are deleted (`index.merge.policy.expunge_deletes_allowed`), so it may return less than the estimate. Elasticsearch also keeps recent deletions for a while, usually under a minute, so wait before merging after a deletion. If the merge returned no space, run it again.
 
 With `sampleIndex`, the preview of a pipeline runs the proposal on the latest matching documents through the Elasticsearch simulate API, which stores nothing. `sample` shows each changed field before and after, with sensitive values masked, and reports documents that would fail or be dropped. This needs index `read`. For example, this processor removes a token from JSON stored as text and keeps the field as text, even when the JSON is truncated inside the token:
 
@@ -368,7 +368,7 @@ A Kibana export is built in Kibana's memory, and exporting a whole space at once
 - Missing items are created. Items that differ are kept unless you add `--overwrite`. Before overwriting, the current configuration of those sections is saved as a new backup, and the restore stops if that fails.
 - `--only` limits the sections, and `--name 'logs-*'` the items. Letter case is ignored. For Kibana, the pattern matches `type/id` or the title.
 - Definitions managed by Elastic, or whose name starts with a dot, are left alone unless you add `--include-managed`.
-- `indices` are restored only with `--only indices`. They are created empty and without their ILM policy. An existing index or space is never changed.
+- `indices` are restored only with `--only indices`. They are created empty and without an ILM policy, even when an index template sets one. An existing index or space is never changed.
 - Existing connectors are never replaced, because that would erase their secrets. New connectors need their secrets entered again.
 - Restored rules start disabled, including rules that are overwritten.
 - Nothing is deleted. Items that exist only in the target stay there.

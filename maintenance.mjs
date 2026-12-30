@@ -166,7 +166,8 @@ async function planForcemerge(input, indices) {
       if (reason) refused.push({index:row.index, reason}); else chosen.push(row);
     }
   }
-  const warnings = ['A force merge cannot be cancelled and uses disk I/O and CPU until it ends.'];
+  const warnings = ['A force merge cannot be cancelled and uses disk I/O and CPU until it ends.',
+    'Elasticsearch keeps recent deletions for a while, usually under a minute, to recover replicas. A merge started right after a deletion may return no space.'];
   if (options.onlyExpungeDeletes) warnings.push('Only segments above index.merge.policy.expunge_deletes_allowed (10% by default) are rewritten, so the space returned can be lower than estimated.');
   if (chosen.some(c => !c.dataStream)) warnings.push('Confirm that indices outside data streams no longer receive writes.');
   return {args:{indices:chosen.map(c => c.index).sort(), ...options}, refused, preview:{indices:chosen, omitted, disk:space?.report(),

@@ -154,7 +154,7 @@ try {
   // Index creation is opt-in and drops the lifecycle policy.
   const onlyIndices = {only:['indices']};
   await on('b', async () => applyRestore(backup.path, onlyIndices, await planRestore(backup.path, onlyIndices)));
-  assert.deepEqual(clusters.b.index.orders.settings, {index:{number_of_shards:'1'}});
+  assert.deepEqual(clusters.b.index.orders.settings, {index:{number_of_shards:'1', lifecycle:{name:null}}});
 
   // Differences are kept unless overwrite is set. Connectors, spaces and indices are never replaced.
   clusters.a.pipeline['demo@custom'].processors[0].set.value = 'edited';

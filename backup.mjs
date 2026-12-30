@@ -39,8 +39,8 @@ const definitions = {
   legacy_templates:{read:async () => byName(Object.entries(await readExact('/_template'))),
     write:(name, body) => es('PUT', '/_template/' + name, body)},
   indices:{read:standaloneIndices, write:(name, {settings, ...body}) =>
-    // Without its policy, a restored index is not deleted because of its age.
-    es('PUT', '/' + name, {...body, settings:{index:without(settings.index, ['lifecycle'])}})}
+    // Without a policy, a restored index is not deleted because of its age. The null also stops a matching template from adding one.
+    es('PUT', '/' + name, {...body, settings:{index:{...settings.index, lifecycle:{name:null}}}})}
 };
 export const sections = [...Object.keys(definitions), 'spaces', 'kibana'];
 // Empty indices would get in the way of restoring their data, so they are created only on request.
