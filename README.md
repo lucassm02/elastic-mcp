@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 15 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 16 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -193,6 +193,7 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `kibana` | Choose `status`, `spaces`, `data_views`, `data_view`, `rules`, `rule`, `rule_types`, `connectors`, `dashboards`, `dashboard`, or `library`. Pass `id` for one resource and `space` to override the default. For rules, dashboard lists and library items, use `page` and `perPage` (default 20, maximum 100). |
 | `logs` | Filter by `index`, `since`, `until`, `service`, `text`, and `size`. |
 | `search` | Pass an `index` and a Query DSL `body`. Select fields with `_source` and summarize results with `aggs`. |
+| `asyncSearch` | Run a heavy search in the background with `submit`, `status`, `result` and `delete`. See [Heavy queries](#heavy-queries). |
 | `analyzeTrace` | Supply `id` and optionally `kind`, `index`, `fields`, `top`, `limit`, and `offset`. |
 | `tracePage` | Supply `id`, `kind`, and optionally `index`, `size` (1–500), and the previous page’s `cursor`. |
 | `closeCursor` | Pass the cursor’s `pit` to release an unfinished read. |
@@ -274,11 +275,26 @@ Masking is a safeguard on output. Know its limits:
 - Kibana objects, ingest pipelines and ILM policies are returned as stored, because masked definitions could not be edited safely.
 - Direct JavaScript calls return the original values. Use `createMasker().output(value)` from `masking.mjs` to mask them, and `annotateAggregations(body)` before searching to cover bucket keys.
 
+## Heavy queries
+
+Each Elasticsearch request has 60 seconds to finish. Set `ELASTICSEARCH_TIMEOUT_SECONDS` in a connection, or pass `timeoutSeconds` on one call, to use another limit from 5 to 300 seconds.
+
+When the limit is reached, the server closes the connection, and Elasticsearch cancels the search. Searches also carry a server-side `timeout` two seconds below the limit, which helps when a proxy keeps the connection open. Elasticsearch checks that timeout while it collects documents, so a long final reduce can exceed it. A `timeout` in your own `body` is kept.
+
+For anything longer, use `asyncSearch`:
+
+1. `operation: "submit"` with `index` and `body`. It waits up to `waitSeconds` (default 1, maximum 30) and returns a `search` object. The response is included if the search already finished.
+2. `operation: "status"` with that `search` object, to follow progress.
+3. `operation: "result"`, to read the response. While the search runs, the response is partial and marked as such.
+4. `operation: "delete"`, to free the stored result or cancel a running search.
+
+Elasticsearch keeps the search for `keepAliveMinutes` (default 30, maximum 1,440) in an internal index and then removes it. Passing the argument on `status` or `result` extends the expiry. A search belongs to the connection and credential that submitted it. Results are masked like those of `search`.
+
 ### Required privileges
 
 | Feature | Privilege |
 | --- | --- |
-| Searches, logs, traces and investigations | Index `read` |
+| Searches, async searches, logs, traces and investigations | Index `read`. An async search can be read and deleted by the credential that submitted it. |
 | `health`, `cluster_settings`, `allocation`, `tasks`, `node_stats` | Cluster `monitor` |
 | `indices` | Cluster `monitor` and index `monitor` |
 | `segments`, `index_stats` | Index `monitor` |
@@ -472,6 +488,7 @@ node ./tests/config-test.mjs
 node ./tests/diagnostics-test.mjs
 node ./tests/storage-test.mjs
 node ./tests/masking-test.mjs
+node ./tests/async-search-test.mjs
 ```
 
 ## Troubleshooting
@@ -480,6 +497,7 @@ node ./tests/masking-test.mjs
 | --- | --- |
 | The MCP client connects, but the first query asks for a URL | Run `elastic-mcp list` as the user running the client to see the file in use, then `elastic-mcp test`. |
 | HTTP 401 or 403 | Check the credential for the requested service, its expiration, and index or space privileges. See [Required privileges](#required-privileges). If cluster monitoring is restricted, try a search on an authorized index. |
+| `no complete response within … s` | Narrow the time range or index, raise `timeoutSeconds`, or use `asyncSearch`. |
 | Connection or certificate failure | Check the VPN, host, port, proxy prefix, and CA. The server accepts remote HTTPS and loopback HTTP. |
 | Documents are returned but there are no spans | Inspect `_source` with `tracePage`. Check `processor.event`, APM index patterns, and `transaction.sampled`. Use `search` with the actual field names for custom schemas. |
 | A transaction query returns a missing parent | Repeat the lookup by `trace.id` to include the calling service. Check index coverage and retention if the parent is still missing. |

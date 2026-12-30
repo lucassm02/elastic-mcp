@@ -47,6 +47,7 @@ const privileges = [
   [/^\/_ingest\/pipeline/, 'cluster "read_pipeline"'],
   [/\/_(segments|stats)\b/, 'index "monitor"'],
   [/^\/_(data_stream|resolve)\b|\/_(mapping|settings)\b/, 'index "view_index_metadata"'],
+  [/\/_async_search/, 'index "read" to submit. Only the credential that submitted a search can read it'],
   [/\/_(search|pit|count|field_caps)\b/, 'index "read"']
 ];
 export function privilegeHint(path) {

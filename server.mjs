@@ -6,6 +6,7 @@ import {investigate, getDependencies, analyzeDependencyImpact, modes} from './in
 import {manageDashboard, manageRule} from './kibana-authoring.mjs';
 import {analyzeStorage} from './storage.mjs';
 import {createMasker, annotateAggregations, stripAnnotations} from './masking.mjs';
+import {asyncSearch} from './async-search.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
 
 const string = {type:'string'};
@@ -33,10 +34,14 @@ function rejectOtherConnection(requested) {
   }
 }
 // Tools that return documents or field values. Their output is masked unless the call opts out.
-const masked = new Set(['investigate','getDependencies','analyzeDependencyImpact','analyzeTrace','inspect','search','logs','tracePage']);
+const masked = new Set(['investigate','getDependencies','analyzeDependencyImpact','analyzeTrace','inspect','search','logs','tracePage','asyncSearch']);
+const timed = new Set([...masked,'analyzeStorage']);
+timed.delete('asyncSearch');
+const timeoutSeconds = {type:'integer',description:'Time limit for each Elasticsearch request, 5-300. Defaults to ELASTICSEARCH_TIMEOUT_SECONDS or 60.'};
 const unmasked = {type:'boolean',description:'Return credentials and personal data unmasked. Use only when the user asks for the original values.'};
 function tool(name, description, properties, required = [], readOnlyHint = true) {
   if (masked.has(name)) properties = {...properties,unmasked};
+  if (timed.has(name)) properties = {...properties,timeoutSeconds};
   return {name, description, inputSchema:{type:'object',properties:{timeZone,...properties},required,additionalProperties:false},annotations:{readOnlyHint}};
 }
 const catalog = [
@@ -70,6 +75,11 @@ const catalog = [
     compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false),
   tool('kibana','Read Kibana resources in a space. Use rule_types, connectors and library items to prepare alert rules and dashboards. Supply id for one item.',{resource:oneOf('status','spaces','data_views','data_view','dashboards','dashboard','rules','rule','rule_types','connectors','library'),space:string,id:string,page:integer,perPage:integer},['resource']),
   tool('search','Run a Query DSL search with filters, aggregations, and field selection. Reduce size or narrow _source for large results.',{index:string,body:{type:'object'}},['index','body']),
+  tool('asyncSearch','Run a heavy Query DSL search in the background. submit returns a search object; pass it to status, result, and delete. Delete the search when done, or to cancel it.',{
+    operation:oneOf('submit','status','result','delete'),index:string,body:{type:'object'},
+    search:{type:'object',description:'The search object returned by submit.',properties:{id:string,connection:string},required:['id','connection']},
+    waitSeconds:{type:'integer',description:'Seconds submit or result waits for completion, 0-30. Defaults to 1.'},
+    keepAliveMinutes:{type:'integer',description:'Minutes the search and its result are kept, 1-1440. Defaults to 30 on submit. On status or result it extends the expiry.'}},['operation']),
   tool('logs','Read logs by time range, service, and phrase in message. Defaults to the last 15 minutes.',{index:string,since:string,until:string,service:string,text:string,size:integer}),
   tool('tracePage','Read full documents by trace.id or transaction.id. Repeat with the same filters and the returned cursor until cursor is null. To expand a transaction across services, look up its trace.id.',{kind:oneOf('trace','transaction'),id:string,index:string,size:integer,cursor:{type:'object',properties:{pit:string,after:{type:'array'},connection:string},required:['pit','after']}},['id']),
   tool('closeCursor','Release the point-in-time snapshot when stopping a paginated read early.',{pit:string},['pit'])
@@ -87,16 +97,16 @@ async function dispatch(req) {
     case 'tools/call': {
       const {name,arguments:args = {}} = req.params || {};
       if (!catalog.some(t => t.name === name)) throw Error('Ferramenta desconhecida.');
-      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,setTimeZone,listConnections}[name] ?? elastic[name];
+      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
-        const {unmasked:optOut,...input}=args;
+        const {unmasked:optOut,timeoutSeconds:limit,...input}=args;
         if (optOut!==undefined && typeof optOut!=='boolean') throw Error('unmasked must be true or false.');
         // Built before the request, so that an invalid masking setting refuses the call.
         const masker=local.has(name) || (masked.has(name) && optOut) ? null : createMasker();
         if (masked.has(name) && input.body) input.body=annotateAggregations(input.body);
         let data;
-        try { data=await handler(input); }
+        try { data=await elastic.withTimeout(timed.has(name) ? limit : undefined,()=>handler(input)); }
         catch (err) {
           if (local.has(name)) throw err;
           throw Error((masker ? masker.text(err.message.trim()) : err.message.trim())+'\nConnection: '+activeConnection()+'.');

@@ -31,3 +31,5 @@ jobs:
         run: node tests/storage-test.mjs
       - name: Test sensitive data masking
         run: node tests/masking-test.mjs
+      - name: Test async search and timeouts
+        run: node tests/async-search-test.mjs

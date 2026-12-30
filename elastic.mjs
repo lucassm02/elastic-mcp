@@ -1,5 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { setting, serviceUrl, activeConnection, withConnection, listConnections } from './config.mjs';
 import { errorDetail, privilegeHint } from './errors.mjs';
+
+// A per-call limit overrides ELASTICSEARCH_TIMEOUT_SECONDS.
+const callTimeout = new AsyncLocalStorage();
+function timeoutSeconds(value) {
+  const seconds = Number(value ?? (setting('ELASTICSEARCH_TIMEOUT_SECONDS') || 60));
+  if (!Number.isInteger(seconds) || seconds < 5 || seconds > 300) throw Error('The timeout must be a whole number from 5 to 300 seconds.');
+  return seconds;
+}
+export const withTimeout = (seconds, fn) => seconds === undefined ? fn() : callTimeout.run(timeoutSeconds(seconds), fn);
 
 const defaultIndices = () => setting('APM_INDICES') || 'traces-apm*,apm-*,logs-*';
 
@@ -21,21 +31,33 @@ async function request(service, method, path, body) {
   const password = setting(service + '_PASSWORD');
   if (key) headers.Authorization = 'ApiKey ' + key;
   else if (user && password) headers.Authorization = 'Basic ' + Buffer.from(user + ':' + password).toString('base64');
+  const seconds = service === 'KIBANA' ? 60 : callTimeout.getStore() ?? timeoutSeconds();
+  const searching = service === 'ELASTICSEARCH' && /\/_search(\?|$)/.test(path);
+  // Closing the connection cancels a search in Elasticsearch. The search timeout also stops it when a proxy keeps the connection open.
+  if (searching && body && body.timeout === undefined) body = {...body, timeout:(seconds - 2) + 's'};
+  const failure = err => {
+    if (err.name !== 'TimeoutError') return Error(service + ': falha de conexão (' + (err.cause?.code || err.name) + '). Verifique URL, VPN e TLS.');
+    return Error(service + ': no complete response within ' + seconds + ' s. ' +
+      (searching ? 'The connection was closed so that Elasticsearch cancels the search. Narrow the query, raise timeoutSeconds (maximum 300), or use asyncSearch.'
+        : method === 'GET' ? 'Narrow the request or raise the timeout.' : 'The operation may still have been accepted. Check its state before repeating it.'));
+  };
   let res;
   try {
     res = await fetch(url.href.replace(/\/$/, '') + path, {
-      method, headers, redirect: 'error', signal: AbortSignal.timeout(60000),
+      method, headers, redirect: 'error', signal: AbortSignal.timeout(seconds * 1000),
       body: body === undefined ? undefined : JSON.stringify(body)
     });
   } catch (err) {
-    throw Error(service + ': falha de conexão (' + (err.cause?.code || err.name) + '). Verifique URL, VPN e TLS.');
+    throw failure(err);
   }
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
     const hint = service === 'ELASTICSEARCH' && res.status === 403 ? privilegeHint(path) : '';
     throw Object.assign(Error(service + ' HTTP ' + res.status + ' ' + errorDetail(detail, [key, password, headers.Authorization]) + hint), {status:res.status});
   }
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204) return null;
+  try { return await res.json(); }
+  catch (err) { throw err.name === 'TimeoutError' ? failure(err) : Error(service + ': the response is not valid JSON.'); }
 }
 export const es = (method, path, body) => request('ELASTICSEARCH', method, path, body);
 export {field, durationMs, defaultIndices, setting, activeConnection, withConnection, listConnections};
