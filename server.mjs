@@ -5,6 +5,7 @@ import {withConnection, activeConnection, listConnections} from './config.mjs';
 import {investigate, getDependencies, analyzeDependencyImpact, modes} from './investigate.mjs';
 import {manageDashboard, manageRule} from './kibana-authoring.mjs';
 import {analyzeStorage} from './storage.mjs';
+import {createMasker, annotateAggregations, stripAnnotations} from './masking.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
 
 const string = {type:'string'};
@@ -31,7 +32,11 @@ function rejectOtherConnection(requested) {
     throw Error('The active connection is "'+active+'", not "'+requested+'". Change activeConnection with: elastic-mcp use <name>');
   }
 }
+// Tools that return documents or field values. Their output is masked unless the call opts out.
+const masked = new Set(['investigate','getDependencies','analyzeDependencyImpact','analyzeTrace','inspect','search','logs','tracePage']);
+const unmasked = {type:'boolean',description:'Return credentials and personal data unmasked. Use only when the user asks for the original values.'};
 function tool(name, description, properties, required = [], readOnlyHint = true) {
+  if (masked.has(name)) properties = {...properties,unmasked};
   return {name, description, inputSchema:{type:'object',properties:{timeZone,...properties},required,additionalProperties:false},annotations:{readOnlyHint}};
 }
 const catalog = [
@@ -85,15 +90,25 @@ async function dispatch(req) {
       const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
+        const {unmasked:optOut,...input}=args;
+        if (optOut!==undefined && typeof optOut!=='boolean') throw Error('unmasked must be true or false.');
+        // Built before the request, so that an invalid masking setting refuses the call.
+        const masker=local.has(name) || (masked.has(name) && optOut) ? null : createMasker();
+        if (masked.has(name) && input.body) input.body=annotateAggregations(input.body);
         let data;
-        try { data=await handler(args); }
+        try { data=await handler(input); }
         catch (err) {
           if (local.has(name)) throw err;
-          throw Error(err.message.trim()+'\nConnection: '+activeConnection()+'.');
+          throw Error((masker ? masker.text(err.message.trim()) : err.message.trim())+'\nConnection: '+activeConnection()+'.');
+        }
+        let masking='';
+        if (masked.has(name) && !(name==='inspect' && input.resource!=='tasks')) {
+          data=masker ? masker.output(data,input) : stripAnnotations(data);
+          masking=masker ? masker.report()+' ' : 'Masking was DISABLED for this call by unmasked: true. The output may hold credentials or personal data. ';
         }
         const response=resultText(displayResult(data,zone));
         const used=local.has(name) ? '' : 'Connection: '+activeConnection()+'. ';
-        response.content.push({type:'text',text:used+'Display time zone: '+zone+'. Raw cursors, sort keys, queries and editable object definitions retain their source values.'});
+        response.content.push({type:'text',text:used+masking+'Display time zone: '+zone+'. Raw cursors, sort keys, queries and editable object definitions retain their source values.'});
         return response;
       };
       try {

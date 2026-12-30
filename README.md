@@ -234,6 +234,46 @@ Narrow the sample with `since`, `until` and `query`. Sampling reads `_source`, s
 
 Set `save: true` to record the totals. Later calls can use `compareWith` (`previous`, `oldest` or a timestamp) with the same `index`. After three measurements spanning at least one day, `forecast` estimates the days until the disk reaches 90% and 100% with a linear trend. Measurements stay in `.elastic-mcp-storage` in your home directory, one file per connection and cluster address with owner-only permissions (on Windows, those of your profile). They hold totals and data stream names, never documents or credentials.
 
+## Sensitive data masking
+
+`search`, `logs`, `tracePage`, `analyzeTrace`, `investigate`, `getDependencies`, `analyzeDependencyImpact` and `inspect` with `resource: "tasks"` mask credentials and personal data by default. Each response reports how many values were masked and in which fields. Masked values appear as `[masked]`.
+
+| Masked by default | How it is recognized |
+| --- | --- |
+| Passwords, secrets, tokens, API keys, cookies, email addresses, CPF, CNPJ, card and phone numbers | By field name, at any depth, including APM labels. |
+| HTTP headers and bodies, and labels whose name contains `headers`, `body` or `payload` | By field path. Header names stay visible. |
+| JSON stored as text, including escaped or truncated JSON | By property name. The remaining text is unchanged. |
+| Bearer, Basic and API key credentials, JWTs, private keys, credentials in URLs, `password=…` assignments, email addresses, CPF and CNPJ | By format, in any text, including error messages. |
+| Aggregation bucket keys and metric values | By the field behind the aggregation. |
+
+Adjust the rules per connection:
+
+```json
+{
+  "MASK_FIELDS": ["labels.customer", "document*"],
+  "MASK_PATTERNS": ["ORD-\\d{6}"],
+  "MASK_ALLOW_FIELDS": ["labels.token_type"]
+}
+```
+
+| Setting | Behavior |
+| --- | --- |
+| `MASK_FIELDS` | More fields to mask. A name without dots matches at any depth. A dotted path also covers what is below it. `*` is a wildcard. |
+| `MASK_PATTERNS` | More regular expressions, in JavaScript syntax. An invalid one refuses the call. |
+| `MASK_ALLOW_FIELDS` | Fields released from the default name rules. Text in them is still checked by format. |
+
+As environment variables, separate fields with commas and write `MASK_PATTERNS` as a JSON array or a single expression.
+
+To see the original values, pass `unmasked: true` on one call. The response states that masking was disabled.
+
+Masking is a safeguard on output. Know its limits:
+
+- The data stays in Elasticsearch, readable by anyone with access. Remove it at ingestion, in the application, the APM agent or an ingest pipeline.
+- Sensitive values under an ordinary name and without a recognizable format are not detected. Add them to `MASK_FIELDS`. The same applies to script fields, runtime fields computed from `_source`, and mapping aliases.
+- Cursors, `sort` values, `after_key`, document IDs and the queries you send are never masked, so that paging and correlation keep working. Avoid sorting by a sensitive field.
+- Kibana objects, ingest pipelines and ILM policies are returned as stored, because masked definitions could not be edited safely.
+- Direct JavaScript calls return the original values. Use `createMasker().output(value)` from `masking.mjs` to mask them, and `annotateAggregations(body)` before searching to cover bucket keys.
+
 ### Required privileges
 
 | Feature | Privilege |
@@ -300,9 +340,9 @@ Use `manageRule` with `operation: "enable"` or `"disable"`, the same ID and spac
 - “Group errors by service for the last 30 minutes and show one example message per service.”
 - “Look up this transaction ID, extract its trace ID, and read all pages. Show the sequence of services, spans, and errors.”
 
-`search` accepts an Elasticsearch Search API body and returns the original response, including aggregations, totals, and timeout indicators. `logs` uses ECS fields and defaults to up to 100 events. Use `search` for custom schemas.
+`search` accepts an Elasticsearch Search API body and returns the response, including aggregations, totals, and timeout indicators, with [sensitive values masked](#sensitive-data-masking). `logs` uses ECS fields and defaults to up to 100 events. Use `search` for custom schemas.
 
-`tracePage` preserves the returned documents and sorts by timestamp with a point-in-time (PIT) tiebreaker. Resubmit the cursor with the same ID, kind, and index until `cursor: null`. If you stop early, pass `pit` to `closeCursor`. The cursor expires after two minutes of inactivity. Restart the read if it expires. The results cover retained, visible documents in the selected indices. Cross-service correlation uses `trace.id`.
+`tracePage` returns full documents, with sensitive values masked, and sorts by timestamp with a point-in-time (PIT) tiebreaker. Resubmit the cursor with the same ID, kind, and index until `cursor: null`. If you stop early, pass `pit` to `closeCursor`. The cursor expires after two minutes of inactivity. Restart the read if it expires. The results cover retained, visible documents in the selected indices. Cross-service correlation uses `trace.id`.
 
 ## Use from JavaScript
 
@@ -431,6 +471,7 @@ node ./tests/test-elastic.mjs
 node ./tests/config-test.mjs
 node ./tests/diagnostics-test.mjs
 node ./tests/storage-test.mjs
+node ./tests/masking-test.mjs
 ```
 
 ## Troubleshooting

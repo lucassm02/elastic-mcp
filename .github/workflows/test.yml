@@ -29,3 +29,5 @@ jobs:
         run: node tests/diagnostics-test.mjs
       - name: Test storage analysis
         run: node tests/storage-test.mjs
+      - name: Test sensitive data masking
+        run: node tests/masking-test.mjs
