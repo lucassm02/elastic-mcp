@@ -100,7 +100,7 @@ Add the following properties to your connection. With `connections`, all of them
 | --- | --- |
 | `KIBANA_SPACE` | Default space for Kibana resources. Supply `space` on an individual read or write to override it, including `"default"` when your configured space is different. Use `kibana` with `resource: "spaces"` to list accessible spaces. Elasticsearch searches use index privileges independently of Kibana spaces. |
 | `KIBANA_WRITE_ACCESS` | `read` (default), `rules`, `dashboards`, or `all` (both authoring tools). The named setting only activates operations in this client. Kibana must separately authorize the identity in the target space. |
-| `ELASTICSEARCH_WRITE_ACCESS` | `read` (default), `all`, or a comma-separated list of `forcemerge`, `delete_by_query`, `put_pipeline`, `put_ilm_policy` and `restore`. Enables [cluster maintenance](#cluster-maintenance) and, with `restore`, [restoring a backup](#configuration-backup). `KIBANA_WRITE_ACCESS` never enables it. |
+| `ELASTICSEARCH_WRITE_ACCESS` | `read` (default), `all`, or a comma-separated list of `forcemerge`, `delete_by_query`, `put_pipeline`, `put_ilm_policy`, `put_data_stream`, `put_rollover_alias` and `restore`. Enables [cluster maintenance](#cluster-maintenance) and, with `restore`, [restoring a backup](#configuration-backup). `KIBANA_WRITE_ACCESS` never enables it. |
 | `ELASTICSEARCH_TIMEOUT_SECONDS` | Limit for each Elasticsearch request, 5–300 (default 60). See [Heavy queries](#heavy-queries). |
 | `MASK_FIELDS`, `MASK_PATTERNS`, `MASK_ALLOW_FIELDS` | Adjust [sensitive data masking](#sensitive-data-masking). |
 | `FORCEMERGE_MAX_DISK_PERCENT` | Disk use at which force merges are refused, 1–90 (default 80). |
@@ -327,6 +327,8 @@ These tools change the cluster. They stay off until you add `ELASTICSEARCH_WRITE
 | `delete_by_query` | `index`, `query`, `conflicts` (`abort` or `proceed`, required), and optionally `maxDocs` and `requestsPerSecond`. |
 | `put_pipeline` | `name` and the complete `definition`. Optionally `sampleIndex`, `sampleQuery` and `sampleSize` (1–10, default 3) in the preview. |
 | `put_ilm_policy` | `name` and the complete `definition`, with `phases`. |
+| `put_data_stream` | `name` and `policy`, an existing ILM policy. Creates the data stream when it is missing, and gives it its own policy. |
+| `put_rollover_alias` | `name`, an alias of one ordinary index, and `policy`, with a rollover action. |
 
 1. **Preview.** `prepareMaintenance` changes nothing. It returns the concrete indices, matching document counts or the current and proposed definitions, warnings, and an `execute` object. `refused` lists each excluded index with the reason.
 2. **Approve.** Review the preview. Its token lasts 5 minutes, works once, and is bound to the connection, operation, targets and arguments. A server restart invalidates it.
@@ -396,6 +398,30 @@ Restoring needs `ELASTICSEARCH_WRITE_ACCESS` with `restore` or `all`, and `KIBAN
 
 SLM policies, snapshot repositories, enrich policies, cluster settings, users and roles are not included. A pipeline that uses an enrich policy needs that policy in the target first.
 
+### Retention without scheduled deletions
+
+Deleting documents every day leaves dead space, and removing a field rewrites the whole document. When data that expires at different ages is kept in separate data streams, ILM deletes whole indices instead.
+
+1. Create one policy per retention with `put_ilm_policy`. Documents are deleted between `min_age` and `min_age` plus the rollover `max_age` after they arrive, so choose a `max_age` that is a small part of the retention.
+2. Create one data stream per retention with `put_data_stream`. The name must match an existing data stream template, for example `traces-apm-short`. The policy is set on that data stream only, so no template is cloned. This needs Elasticsearch 8.19, 9.1 or later.
+3. Route documents with a `reroute` processor in a custom pipeline such as `traces-apm@custom`, using `put_pipeline`. Pass `sampleIndex` to see the destination of real documents in `routedTo`.
+
+```json
+{"processors": [
+  {"remove": {"field": "labels.debug", "ignore_missing": true}},
+  {"reroute": {
+    "if": "ctx.data_stream?.namespace == 'default' && ['checkout'].contains(ctx.service?.name)",
+    "namespace": "short"
+  }}
+]}
+```
+
+Put `remove` before `reroute`, because the processors after a reroute are skipped. The client that sends the documents needs permission to write to the new data stream, or Elasticsearch rejects them, so start with one low-volume service. New rules do not move documents that are already stored.
+
+On an existing data stream, the policy applies to every backing index. The preview lists in `deletedSoon` the indices that are already old enough to be deleted.
+
+`put_rollover_alias` is for an ordinary index written through an alias. It creates an index template and a first index with the same settings and mappings, and moves the writes of the alias to it in one request. The old index stays readable through the alias and is not covered by the policy. Clients that write to the old index by name, or update documents by ID, need to be changed first.
+
 ### Required privileges
 
 | Feature | Privilege |
@@ -409,10 +435,11 @@ SLM policies, snapshot repositories, enrich policies, cluster settings, users an
 | `analyzeStorage` | Index `view_index_metadata` and `monitor`. Add index `read` for `breakdown` and cluster `monitor` for disk use and forecast. |
 | `prepareMaintenance` for `forcemerge` | Cluster `monitor`. Index `view_index_metadata` and `monitor`. |
 | `prepareMaintenance` for `delete_by_query` | Cluster `monitor`. Index `view_index_metadata` and `read`. |
-| `executeMaintenance` | The privileges of the preview, plus index `maintenance` (`forcemerge`), index `delete` (`delete_by_query`), cluster `manage_ingest_pipelines` (`put_pipeline`), or cluster `manage_ilm` with index `manage` on the managed indices (`put_ilm_policy`) |
+| `executeMaintenance` | The privileges of the preview, plus index `maintenance` (`forcemerge`), index `delete` (`delete_by_query`), cluster `manage_ingest_pipelines` (`put_pipeline`), cluster `manage_ilm` with index `manage` on the managed indices (`put_ilm_policy`), index `manage` and `create_index` (`put_data_stream`), or cluster `manage_index_templates` with index `manage` and `create_index` (`put_rollover_alias`) |
 | `manageTask` | Cluster `monitor`, plus `cancel_task` to cancel |
 | `ilm_policy`, preview of `put_ilm_policy` | Cluster `read_ilm` |
 | `snapshots` | Cluster `read_slm` for policies and `monitor_snapshot` for snapshots. With only one of them, the response has that half and an `errors` entry. |
+| Preview of `put_data_stream` and `put_rollover_alias` | Cluster `read_ilm` and `manage_index_templates`, index `view_index_metadata`, and index `manage` for an existing data stream |
 | `ingest_pipelines`, preview of `put_pipeline` | Cluster `read_pipeline` |
 | `backup` and comparisons | Cluster `monitor`, `read_ilm`, `read_pipeline` and `manage_index_templates`, index `view_index_metadata`, and read access to the Kibana features, saved objects management, rules and connectors |
 | `restore` | The privileges above, plus cluster `manage_ilm`, `manage_ingest_pipelines` and `manage_index_templates`, index `create_index` and `manage` for `indices`, and Kibana write access to spaces and the imported objects |

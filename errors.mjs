@@ -44,6 +44,8 @@ const writePrivileges = [
   [/^\/_ilm\/policy/, 'cluster "manage_ilm", and index "manage" on the indices the policy manages'],
   [/^\/_(component_template|index_template|template)\//, 'cluster "manage_index_templates"'],
   [/^\/[^_/][^/]*$/, 'index "create_index", and "manage" for aliases'],
+  [/^\/_data_stream\//, 'index "manage", and "create_index" to create the data stream'],
+  [/^\/_aliases/, 'index "manage"'],
   [/^\/_tasks\/.*_cancel/, 'cluster "cancel_task"']
 ];
 const privileges = [

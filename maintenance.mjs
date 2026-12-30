@@ -4,7 +4,7 @@ import {allocation, listTasks, percent, resourceName, taskPath, taskSummary} fro
 import {resolveTargets, indexSizes} from './storage.mjs';
 import {MASK, createMasker} from './masking.mjs';
 
-export const operations = ['forcemerge','delete_by_query','put_pipeline','put_ilm_policy'];
+export const operations = ['forcemerge','delete_by_query','put_pipeline','put_ilm_policy','put_data_stream','put_rollover_alias'];
 const maxIndices = 20;
 const tokenMinutes = 5;
 const highWatermarkPercent = 90;
@@ -274,7 +274,9 @@ async function samplePipeline(pipeline, {sampleIndex, sampleQuery, sampleSize = 
   const {hits:{hits}} = await es('POST', '/' + indexPath(sampleIndex) + '/_search?allow_partial_search_results=false', {size:sampleSize, track_total_hits:false,
     ...(sampleQuery && {query:sampleQuery}), sort:[{'@timestamp':{order:'desc', unmapped_type:'date'}}]});
   if (!hits.length) throw Error('No sample document matches sampleIndex and sampleQuery.');
-  const {docs} = await es('POST', '/_ingest/pipeline/_simulate', {pipeline, docs:hits.map(({_index, _id, _source}) => ({_index, _id, _source}))});
+  // Clients write to the data stream, and reroute reads the stream name from _index, so a backing index name would not work.
+  const written = index => /^\.ds-(.+)-\d{4}\.\d{2}\.\d{2}-\d{6}$/.exec(index)?.[1] ?? index;
+  const {docs} = await es('POST', '/_ingest/pipeline/_simulate', {pipeline, docs:hits.map(({_index, _id, _source}) => ({_index:written(_index), _id, _source}))});
   const masker = createMasker();
   const shown = source => flatten(masker.output({_source:source})._source);
   const clip = value => typeof value === 'string' && value.length > 2000 ? value.slice(0, 2000) + '…' : value;
@@ -284,7 +286,8 @@ async function samplePipeline(pipeline, {sampleIndex, sampleQuery, sampleSize = 
     if (!result?.doc) return {...id, outcome:'dropped'};
     const rows = changes(hit._source, result.doc._source);
     const before = shown(hit._source), after = shown(result.doc._source);
-    return {...id, outcome:rows.length ? 'changed' : 'unchanged', fieldChanges:rows.slice(0, 50).map(({path, change}) =>
+    const routedTo = result.doc._index !== written(hit._index) ? result.doc._index : undefined;
+    return {...id, outcome:rows.length || routedTo ? 'changed' : 'unchanged', routedTo, fieldChanges:rows.slice(0, 50).map(({path, change}) =>
       ({path, change, before:clip(before.get(path)), after:clip(after.get(path))})), fieldChangeCount:rows.length};
   });
   return {documents, masking:masker.report().replace(/ Pass unmasked.*/, ''),
@@ -297,7 +300,11 @@ async function planPipeline({name, definition, sampleIndex, sampleQuery, sampleS
   const proposed = without(definition, systemKeys);
   const current = without(await existing(path, name), systemKeys);
   const sample = await samplePipeline(proposed, {sampleIndex, sampleQuery, sampleSize});
-  return definitionPlan(name, current, proposed, ['The change applies to every document indexed through this pipeline from now on. A failing processor can reject documents.'], {sample});
+  const warnings = ['The change applies to every document indexed through this pipeline from now on. A failing processor can reject documents.'];
+  if (JSON.stringify(proposed).includes('"reroute":')) warnings.push('reroute: the client that sends the documents needs permission to write to the new data stream, or they are rejected. Start with one low-volume source.',
+    'reroute: processors after it are skipped, and the pipelines of the new data stream run next. If they include this pipeline, add a condition such as ctx.data_stream?.namespace == \'default\' so that a document is never routed twice.',
+    'reroute: create the new data stream with put_data_stream first. Otherwise it starts with the default retention of its template.');
+  return definitionPlan(name, current, proposed, warnings, {sample});
 }
 const units = {d:86400000, h:3600000, m:60000, s:1000, ms:1};
 function millis(age) {
@@ -321,7 +328,118 @@ async function planPolicy({name, definition}) {
     inUseBy:{indices:used.indices?.length ?? 0, dataStreams:used.data_streams ?? [], templates:used.composable_templates ?? []}});
 }
 
-const plans = {forcemerge:planForcemerge, delete_by_query:planDeletion, put_pipeline:planPipeline, put_ilm_policy:planPolicy};
+// Reads the policy a retention change depends on, and states what it means for the age of the data.
+async function policyFor(policy) {
+  const found = await existing('/_ilm/policy/' + resourceName(policy, {wildcards:false}), policy);
+  if (!found) throw Error('ILM policy ' + policy + ' does not exist. Create it first with put_ilm_policy.');
+  const {phases} = found.policy, rollover = phases.hot?.actions?.rollover, deleteAfter = phases.delete && (phases.delete.min_age ?? '0ms');
+  const warnings = [];
+  if (!deleteAfter) warnings.push('This policy never deletes data.');
+  else if (!rollover?.max_age) warnings.push('The policy has no rollover by age, so an index that fills slowly keeps its data much longer than ' + deleteAfter + '.');
+  else if (millis(rollover.max_age) > millis(deleteAfter) / 2) warnings.push('Rollover can take ' + rollover.max_age + ', which is long for a retention of ' + deleteAfter + '. Old documents stay until the whole index can be deleted.');
+  return {definition:found.policy, rollover, deleteAfter, warnings, retention:{policy, rollover:rollover ?? null, deleteAfter:deleteAfter ?? null,
+    meaning:deleteAfter && rollover?.max_age ? 'Documents are deleted between ' + deleteAfter + ' and ' + deleteAfter + ' + ' + rollover.max_age + ' after they arrive, plus the time ILM takes to check (every 10 minutes by default). Age counts from arrival, not from @timestamp.' : undefined}};
+}
+const matchesPattern = (pattern, name) => new RegExp('^' + pattern.split('*').map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(name);
+async function templatesFor(name) {
+  return (await es('GET', '/_index_template')).index_templates.filter(t => [].concat(t.index_template.index_patterns).some(p => matchesPattern(p, name)))
+    .sort((a, b) => (b.index_template.priority ?? 0) - (a.index_template.priority ?? 0));
+}
+function plainName(name) {
+  resourceName(name, {wildcards:false});
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) throw Error('Use a lowercase name with letters, digits, ., _ and -. System and hidden names are not allowed.');
+  return name;
+}
+const lifecycleSettings = policy => ({'index.lifecycle.name':policy, 'index.lifecycle.prefer_ilm':true});
+
+// Creates a data stream when it is missing, and gives it its own policy without cloning a template.
+async function planDataStream({name, policy}) {
+  plainName(name);
+  const {definition, deleteAfter, retention, warnings} = await policyFor(policy);
+  let stream;
+  try { stream = (await es('GET', '/_data_stream/' + name)).data_streams.find(d => d.name === name); }
+  catch (err) { if (err.status !== 404) throw err; }
+  let currentPolicy = null, deletedSoon = [];
+  if (stream) {
+    const effective = (await es('GET', '/_data_stream/' + name + '/_settings')).data_streams[0]?.effective_settings?.index?.lifecycle;
+    currentPolicy = effective?.name ?? null;
+    if (currentPolicy === policy && String(effective.prefer_ilm ?? true) === 'true') throw Error('Data stream ' + name + ' already uses this policy.');
+    const answer = await es('PUT', '/_data_stream/' + name + '/_settings?dry_run=true', lifecycleSettings(policy));
+    checkStreamAnswer(answer);
+    if (deleteAfter) {
+      // The write index is kept until it rolls over, so only the others can go at once.
+      const ages = Object.values((await es('GET', '/' + name + '/_ilm/explain?expand_wildcards=open,hidden')).indices ?? {});
+      const limit = millis(deleteAfter), writing = stream.indices.at(-1)?.index_name;
+      deletedSoon = ages.filter(i => i.index !== writing && i.lifecycle_date_millis && Date.now() - i.lifecycle_date_millis >= limit).map(i => i.index);
+    }
+    warnings.unshift('The policy applies to every backing index that exists, not only to new ones.');
+    if (deletedSoon.length) warnings.unshift(deletedSoon.length + ' existing indices are already older than ' + deleteAfter + ' and can be DELETED within minutes. See deletedSoon.');
+    if (stream.indices.length === 1 || !definition.phases.hot?.actions?.rollover) warnings.push('An index deletes only after it rolls over.');
+  } else {
+    const taken = await es('GET', '/_resolve/index/' + name).catch(err => { if (err.status === 404) return {}; throw err; });
+    if (taken.indices?.length || taken.aliases?.length) throw Error('An index or alias named ' + name + ' already exists, so the data stream cannot be created.');
+    const [template] = await templatesFor(name);
+    if (!template?.index_template.data_stream) throw Error('No data stream template matches ' + name + '.');
+    warnings.push('The data stream is created empty. It receives nothing until a client or a reroute processor writes to it.');
+    stream = {template:template.name, indices:[]};
+  }
+  return {args:{name, policy}, refused:[], state:digest({exists:!!stream.indices.length, currentPolicy, definition}),
+    preview:{exists:!!stream.indices.length, template:stream.template, backingIndices:stream.indices.length, currentPolicy, proposedPolicy:policy, retention, deletedSoon, warnings}};
+}
+function checkStreamAnswer(answer) {
+  const result = answer.data_streams?.[0], failed = result?.index_settings_results?.errors ?? [];
+  if (!result?.applied_to_data_stream) throw Error('Elasticsearch did not accept the setting: ' + (result?.error ?? 'no result') + '.');
+  if (failed.length) throw Error('The policy could not be applied to some backing indices: ' + failed.slice(0, 5).map(f => f.index + ' (' + f.error + ')').join(', ') + '.');
+}
+async function writeDataStream({name, policy}, {preview}) {
+  if (!preview.exists) await es('PUT', '/_data_stream/' + name);
+  try { checkStreamAnswer(await es('PUT', '/_data_stream/' + name + '/_settings', lifecycleSettings(policy))); }
+  catch (err) { throw Error(err.message + (preview.exists ? '' : ' The data stream was created and uses the default policy of its template. Do not send data to it yet.')); }
+  return {created:!preview.exists, policy, previousPolicy:preview.currentPolicy, note:preview.currentPolicy ? 'To go back, run put_data_stream with previousPolicy.' : undefined};
+}
+
+// An ordinary index never rolls over, so its old documents can only be deleted one by one. This puts a series of indices behind its alias.
+const generated = ['uuid','creation_date','version','provided_name','history','history_uuid','resize','lifecycle','blocks','routing'];
+async function planRolloverAlias({name, policy}) {
+  plainName(name);
+  const {definition, rollover, retention, warnings} = await policyFor(policy);
+  if (!rollover) throw Error('ILM policy ' + policy + ' has no rollover action, which this operation needs.');
+  const holders = Object.entries(await es('GET', '/_alias/' + name).catch(err => { if (err.status === 404) return {}; throw err; }));
+  if (holders.length !== 1) throw Error(holders.length ? 'Alias ' + name + ' points to ' + holders.length + ' indices. Only an alias of a single index is supported.' : 'Alias ' + name + ' does not exist.');
+  const [source, {aliases}] = holders[0], {is_write_index:writing, is_hidden:hidden, ...special} = aliases[name];
+  if (source.startsWith('.') || Object.keys(special).length) throw Error('Alias ' + name + ' has a filter or routing, or points to a hidden index.');
+  const first = name + '-000001', matching = await templatesFor(first);
+  if (matching.length) throw Error('Index template ' + matching[0].name + ' already matches ' + first + '. Nothing was planned, to avoid mixing settings.');
+  const {settings, mappings} = (await es('GET', '/' + source))[source];
+  const template = {index_patterns:[name + '-*'], priority:500, _meta:{description:'Created by elastic-mcp put_rollover_alias'},
+    template:{settings:{index:{...without(settings.index, generated), lifecycle:{name:policy, rollover_alias:name}}}, mappings}};
+  warnings.unshift('Clients must write to the alias ' + name + '. Those that write to ' + source + ' by name keep using the old index, and are not covered by the policy.',
+    'Updates and deletions by document ID through the alias reach only the new index.');
+  warnings.push(source + ' stays in the alias for reading and is not covered by the policy. Keep its current cleanup until it is empty.');
+  return {args:{name, policy}, refused:[], state:digest({source, aliases, template, definition}), internal:{source, first, template},
+    preview:{alias:name, currentIndex:source, newIndex:first, newTemplate:name, retention, proposedDefinition:template, warnings}};
+}
+async function writeRolloverAlias({name}, {internal:{source, first, template}}) {
+  const undo = [];
+  try {
+    await es('PUT', '/_index_template/' + name + '?create=true', template);
+    undo.push('/_index_template/' + name);
+    await es('PUT', '/' + first);
+    undo.push('/' + first);
+    // One request, so that a write never finds the alias without a write index.
+    await es('POST', '/_aliases', {actions:[{add:{index:source, alias:name, is_write_index:false}}, {add:{index:first, alias:name, is_write_index:true}}]});
+  } catch (err) {
+    // Nothing points to them yet. After a timeout or a server error the alias may have moved, so then they stay.
+    if (!(err.status < 500)) throw Error(err.message + ' Check alias ' + name + ' before trying again.');
+    const left = [];
+    for (const path of undo.reverse()) await es('DELETE', path).catch(() => left.push(path));
+    throw Error(err.message + ' Writes still go to ' + source + '.' + (left.length ? ' Could not remove: ' + left.join(', ') + '.' : ''));
+  }
+  return {alias:name, writeIndex:first, readOnlyInAlias:source, note:'To go back, point the write index of the alias to ' + source + ' again.'};
+}
+
+const plans = {forcemerge:planForcemerge, delete_by_query:planDeletion, put_pipeline:planPipeline, put_ilm_policy:planPolicy, put_data_stream:planDataStream, put_rollover_alias:planRolloverAlias};
+const writers = {put_data_stream:writeDataStream, put_rollover_alias:writeRolloverAlias};
 export async function prepareMaintenance({operation, ...input}) {
   requireAccess(operation);
   const {args, refused, preview, state} = await plans[operation](input);
@@ -340,7 +458,7 @@ export function executeMaintenance(input) {
   return run;
 }
 const argumentNames = {forcemerge:['indices','onlyExpungeDeletes','maxNumSegments'], delete_by_query:['indices','query','conflicts','maxDocs','requestsPerSecond'],
-  put_pipeline:['name','definition'], put_ilm_policy:['name','definition']};
+  put_pipeline:['name','definition'], put_ilm_policy:['name','definition'], put_data_stream:['name','policy'], put_rollover_alias:['name','policy']};
 async function execute({operation, confirmationToken, index, timeZone, connection:requested, ...input}) {
   requireAccess(operation);
   const unexpected = Object.keys(input).filter(key => !argumentNames[operation].includes(key));
@@ -366,6 +484,7 @@ async function execute({operation, confirmationToken, index, timeZone, connectio
         {query:input.query, max_docs:input.maxDocs});
     return {operation, indices, started:true, task:{id:task, connection}, next:'Follow it with manageTask, operation status.'};
   }
+  if (writers[operation]) return {operation, name:input.name, ...await writers[operation](input, plan)};
   const current = plan.preview.currentDefinition;
   const answer = operation === 'put_pipeline'
     ? await es('PUT', '/_ingest/pipeline/' + resourceName(input.name, {wildcards:false}), input.definition)

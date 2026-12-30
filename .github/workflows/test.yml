@@ -39,3 +39,5 @@ jobs:
         run: node tests/backup-test.mjs
       - name: Test health analysis
         run: node tests/health-test.mjs
+      - name: Test data stream and alias retention
+        run: node tests/retention-test.mjs

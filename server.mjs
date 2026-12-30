@@ -54,7 +54,8 @@ const maintenanceInputs = {
   query:{type:'object',description:'delete_by_query: documents to delete. Queries that match everything are refused.'},
   conflicts:{type:'string',enum:['abort','proceed'],description:'delete_by_query: required. abort stops at the first version conflict, proceed skips conflicting documents.'},
   maxDocs:{type:'integer',description:'delete_by_query: maximum documents to delete.'},requestsPerSecond:{type:'number',description:'delete_by_query: throttle in documents per second.'},
-  name:{type:'string',description:'put_pipeline and put_ilm_policy: exact name.'},definition:{type:'object',description:'put_pipeline and put_ilm_policy: the complete definition. It replaces the current one.'}
+  name:{type:'string',description:'put_pipeline and put_ilm_policy: exact name. put_data_stream: the data stream. put_rollover_alias: the alias.'},
+  policy:{type:'string',description:'put_data_stream and put_rollover_alias: name of an existing ILM policy.'},definition:{type:'object',description:'put_pipeline and put_ilm_policy: the complete definition. It replaces the current one.'}
 };
 const taskReference = {type:'object',description:'The task object returned by executeMaintenance.',properties:{id:string,connection:string},required:['id','connection']};
 const catalog = [
@@ -88,7 +89,7 @@ const catalog = [
     since:{type:'string',description:'Start of the sampled window, ISO 8601 or date math.'},until:string,query:{type:'object',description:'Query DSL filter for the sample.'},
     save:{type:'boolean',description:'Record this measurement in the user home directory for later comparison and forecast.'},
     compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false,{destructiveHint:false}),
-  tool('prepareMaintenance','Dry run for a cluster maintenance operation: force merge, delete by query, or create/update an ingest pipeline or ILM policy. Changes nothing. Returns the concrete indices, document counts, current and proposed definitions, warnings, and an execute object with a confirmation token valid for 5 minutes. Requires ELASTICSEARCH_WRITE_ACCESS.',{
+  tool('prepareMaintenance','Dry run for a cluster maintenance operation: force merge, delete by query, create/update an ingest pipeline or ILM policy, put_data_stream (create a data stream or give one its own ILM policy), or put_rollover_alias (put ILM-managed indices behind the alias of an ordinary index). Changes nothing. Returns the concrete indices, document counts, current and proposed definitions, warnings, and an execute object with a confirmation token valid for 5 minutes. Requires ELASTICSEARCH_WRITE_ACCESS.',{
     ...maintenanceInputs,index:{type:'string',description:'forcemerge and delete_by_query: index or data stream pattern to resolve.'},
     sampleIndex:{type:'string',description:'put_pipeline: index or data stream whose latest documents are run through the proposal, to show the fields before and after. Values are masked and nothing is stored.'},
     sampleQuery:{type:'object',description:'put_pipeline: Query DSL filter for the sample, for example documents that have the field.'},
