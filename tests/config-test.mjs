@@ -67,15 +67,20 @@ try {
   await ok(['add', 'moved'], [two.url, 'key-old', two.url, 'kb-old', '', '', '', 'n', 'n'].join('\n') + '\n');
   await ok(['add', 'moved'], [two.url + '/', '', '', '', '', '', '', 'n', 'n'].join('\n') + '\n');
   assert.equal(read().connections.moved.ELASTICSEARCH_API_KEY, 'key-old');
+  const granted = read();
+  granted.connections.moved.ELASTICSEARCH_WRITE_ACCESS = 'all';
+  writeFileSync(file, JSON.stringify(granted));
   // A changed ES URL with no new key also asks for user and password.
   await ok(['add', 'moved'], [one.url, '', '', '', '', '', '', '', '', 'n', 'n'].join('\n') + '\n');
   assert.equal(read().connections.moved.ELASTICSEARCH_URL, one.url);
   assert.equal(read().connections.moved.ELASTICSEARCH_API_KEY, undefined);
+  assert.equal(read().connections.moved.ELASTICSEARCH_WRITE_ACCESS, undefined, 'write access does not follow a new URL');
   assert.equal(read().connections.moved.KIBANA_API_KEY, 'kb-old');
   await ok(['remove', 'moved']);
 
   await ok(['init', 'empty']);
   assert.equal(read().connections.empty.ELASTICSEARCH_URL, '');
+  assert.equal(read().connections.empty.ELASTICSEARCH_WRITE_ACCESS, 'read');
   assert.equal((await setup(['init', 'empty'])).status, 1);
   await ok(['remove', 'empty']);
 

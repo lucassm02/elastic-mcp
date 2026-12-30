@@ -66,7 +66,7 @@ async function call(name,args) {
 try {
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18');
   const listed=(await rpc('tools/list')).tools;
-  assert.equal(listed.length,16);
+  assert.equal(listed.length,19);
   assert.equal(listed.find(t=>t.name==='manageRule').annotations.readOnlyHint,false);
   const utc=await rpc('tools/call',{name:'investigate',arguments:{mode:'waterfall',traceId:'mcp'}});
   assert.match(utc.content[1].text,/time zone: UTC/);

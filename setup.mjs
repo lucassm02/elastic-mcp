@@ -125,6 +125,11 @@ async function add(requested) {
         const saved = ['_API_KEY', '_USER', '_PASSWORD'].map(suffix => service + suffix).filter(key => values[key]);
         for (const key of saved) delete values[key];
         if (saved.length) console.log(label + ' URL changed. Enter its credentials again.');
+        // Permission to change one cluster must not carry over to another.
+        if (service === 'ELASTICSEARCH' && values.ELASTICSEARCH_WRITE_ACCESS) {
+          delete values.ELASTICSEARCH_WRITE_ACCESS;
+          console.log('ELASTICSEARCH_WRITE_ACCESS was removed. Add it to the file again if this cluster should accept writes.');
+        }
       }
       if (!values[service + '_URL']) continue;
       set(service + '_API_KEY', await ask(label + ' API key (empty to use user and password)', {secret:true, current:values[service + '_API_KEY']}));
@@ -160,7 +165,7 @@ function init(name = 'default') {
   const config = named(readConfig());
   if (Object.hasOwn(config.connections, name)) throw Error('Connection "' + name + '" already exists in ' + file);
   save(put(config, name, {
-    ELASTICSEARCH_URL:'', ELASTICSEARCH_API_KEY:'', KIBANA_URL:'', KIBANA_API_KEY:'',
+    ELASTICSEARCH_URL:'', ELASTICSEARCH_API_KEY:'', ELASTICSEARCH_WRITE_ACCESS:'read', KIBANA_URL:'', KIBANA_API_KEY:'',
     KIBANA_SPACE:'default', KIBANA_WRITE_ACCESS:'read'
   }));
   console.log('Added empty connection "' + name + '". Fill in the values in ' + file);
@@ -183,7 +188,7 @@ function list() {
   console.log(file);
   for (const c of connections) {
     console.log((c.active ? '* ' : '  ') + c.name + '  elasticsearch=' + (c.elasticsearchUrl ?? '-') +
-      '  kibana=' + (c.kibanaUrl ?? '-') + '  space=' + c.space + '  write=' + c.writeAccess);
+      '  kibana=' + (c.kibanaUrl ?? '-') + '  space=' + c.space + '  write=' + c.writeAccess + '  es-write=' + c.elasticsearchWriteAccess);
   }
 }
 

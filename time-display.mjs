@@ -15,7 +15,9 @@ function profileZone() {
 }
 const stamp = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})/g;
 const exact = new RegExp('^(?:'+stamp.source+')$');
-const opaque = new Set(['cursor','sort','search_after','pit','query','params','actions','attributes','references','api_key']);
+const opaque = new Set(['cursor','sort','search_after','pit','query','params','actions','attributes','references','api_key',
+  // Definitions and confirmed arguments are sent back to the cluster, so their timestamps must not change.
+  'execute','definition','currentDefinition','proposedDefinition','previousDefinition','definitionChanges','pipelines','phases']);
 
 export function resolveZone(requested) {
   const zone = requested ?? sessionZone ?? profileZone() ?? setting('DISPLAY_TIME_ZONE') ?? 'UTC';

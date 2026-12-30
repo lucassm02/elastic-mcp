@@ -91,6 +91,7 @@ export function listConnections() {
   return {file:configPath(), connections:connectionNames(config).map(name => {
     const get = key => lookup({name, config}, key);
     return {name, active:name === active, elasticsearchUrl:publicUrl(get('ELASTICSEARCH_URL')), kibanaUrl:publicUrl(get('KIBANA_URL')),
-      space:get('KIBANA_SPACE') || 'default', writeAccess:get('KIBANA_WRITE_ACCESS') ?? 'read'};
+      space:get('KIBANA_SPACE') || 'default', writeAccess:get('KIBANA_WRITE_ACCESS') ?? 'read',
+      elasticsearchWriteAccess:get('ELASTICSEARCH_WRITE_ACCESS') ?? 'read'};
   })};
 }

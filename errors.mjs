@@ -37,8 +37,15 @@ export function errorDetail(body, secrets = []) {
 }
 
 // Checked in order. Names follow the privileges listed in the Elasticsearch API specification.
+const writePrivileges = [
+  [/\/_forcemerge/, 'index "maintenance"'],
+  [/\/_delete_by_query/, 'index "read" and "delete"'],
+  [/^\/_ingest\/pipeline\/(?!_simulate)/, 'cluster "manage_ingest_pipelines"'],
+  [/^\/_ilm\/policy/, 'cluster "manage_ilm", and index "manage" on the indices the policy manages'],
+  [/^\/_tasks\/.*_cancel/, 'cluster "cancel_task"']
+];
 const privileges = [
-  [/^\/_cat\/indices/, 'cluster "monitor" and index "monitor"'],
+  [/^\/_cat\/(indices|shards)/, 'cluster "monitor" and index "monitor"'],
   [/^\/_(cat\/allocation|cluster|nodes|tasks)\b/, 'cluster "monitor"'],
   [/^\/_ilm\/policy/, 'cluster "read_ilm"'],
   [/\/_ilm\/explain/, 'index "view_index_metadata"'],
@@ -46,11 +53,11 @@ const privileges = [
   [/^\/_snapshot/, 'cluster "monitor_snapshot"'],
   [/^\/_ingest\/pipeline/, 'cluster "read_pipeline"'],
   [/\/_(segments|stats)\b/, 'index "monitor"'],
-  [/^\/_(data_stream|resolve)\b|\/_(mapping|settings)\b/, 'index "view_index_metadata"'],
+  [/^\/_(data_stream|resolve)\b|\/_(mapping|settings|alias)\b/, 'index "view_index_metadata"'],
   [/\/_async_search/, 'index "read" to submit. Only the credential that submitted a search can read it'],
   [/\/_(search|pit|count|field_caps)\b/, 'index "read"']
 ];
-export function privilegeHint(path) {
-  const match = privileges.find(([pattern]) => pattern.test(path));
+export function privilegeHint(path, method = 'GET') {
+  const match = [...(method === 'GET' ? [] : writePrivileges), ...privileges].find(([pattern]) => pattern.test(path));
   return match ? ' Likely missing privilege: ' + match[1] + '.' : '';
 }

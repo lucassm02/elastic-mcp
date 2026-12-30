@@ -1,6 +1,6 @@
 # Elastic MCP
 
-Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 16 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, or `kibana-authoring.mjs` for authoring. Each service enforces the permissions of the configured identity.
+Investigate logs, traces, latency regressions, and dependencies, and create alert rules and dashboards in Kibana. Codex and Claude Code expose the same 19 MCP tools. For direct access in Node.js, import `elastic.mjs` for reads, `investigate.mjs` for analysis, `kibana-authoring.mjs` for authoring, or `maintenance.mjs` for cluster maintenance. Each service enforces the permissions of the configured identity.
 
 ## Getting started
 
@@ -69,7 +69,7 @@ One connection is active at a time, and `activeConnection` in the file says whic
 
 | Command | What it does |
 | --- | --- |
-| `elastic-mcp add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. Changing a URL discards the credentials saved for it. |
+| `elastic-mcp add [name]` | Add or edit a connection interactively. Press Enter to keep a saved value. Changing a URL discards the credentials saved for it, and changing the Elasticsearch URL also removes `ELASTICSEARCH_WRITE_ACCESS`. |
 | `elastic-mcp init [name]` | Add a connection with empty values. |
 | `elastic-mcp import <name> <file>` | Add an existing single-connection JSON file, such as a backup or a copy for another cluster. |
 | `elastic-mcp list` | Show connections without credentials. `*` marks the active one. |
@@ -85,7 +85,7 @@ Grant `read` and `view_index_metadata` on the indices you want to inspect. Clust
 
 ## Space, write access, and display time zone
 
-Add the following properties to your connection. With `connections`, `KIBANA_SPACE` and `KIBANA_WRITE_ACCESS` go inside each entry.
+Add the following properties to your connection. With `connections`, all of them except `DISPLAY_TIME_ZONE` go inside each entry.
 
 ```json
 {
@@ -99,6 +99,10 @@ Add the following properties to your connection. With `connections`, `KIBANA_SPA
 | --- | --- |
 | `KIBANA_SPACE` | Default space for Kibana resources. Supply `space` on an individual read or write to override it, including `"default"` when your configured space is different. Use `kibana` with `resource: "spaces"` to list accessible spaces. Elasticsearch searches use index privileges independently of Kibana spaces. |
 | `KIBANA_WRITE_ACCESS` | `read` (default), `rules`, `dashboards`, or `all` (both authoring tools). The named setting only activates operations in this client. Kibana must separately authorize the identity in the target space. |
+| `ELASTICSEARCH_WRITE_ACCESS` | `read` (default), `all`, or a comma-separated list of `forcemerge`, `delete_by_query`, `put_pipeline` and `put_ilm_policy`. Enables [cluster maintenance](#cluster-maintenance). `KIBANA_WRITE_ACCESS` never enables it. |
+| `ELASTICSEARCH_TIMEOUT_SECONDS` | Limit for each Elasticsearch request, 5–300 (default 60). See [Heavy queries](#heavy-queries). |
+| `MASK_FIELDS`, `MASK_PATTERNS`, `MASK_ALLOW_FIELDS` | Adjust [sensitive data masking](#sensitive-data-masking). |
+| `FORCEMERGE_MAX_DISK_PERCENT` | Disk use at which force merges are refused, 1–90 (default 80). |
 | `DISPLAY_TIME_ZONE` | Persistent MCP display preference. Defaults to `UTC`. Use `BRT` or `America/Sao_Paulo` for Brasília time, or supply another IANA zone. |
 
 Ask **“Show timestamps in BRT for this session”** or **“Save BRT as my default time zone across sessions.”** The second request uses `setTimeZone` with `scope: "profile"` and stores the preference in `.elastic-mcp-timezone.json` in the current user's home directory. Use the same command with UTC to switch back. For a single response pass `timeZone: "BRT"`. Precedence is per-call override, session preference, saved user preference, configuration, then UTC. Each successful tool response includes its display zone. For example, `2026-11-27T01:48:54.216Z` displays as `2026-11-26T22:48:54.216-03:00` in São Paulo. Query bounds, sort keys, cursors, rule parameters and editable saved object attributes retain their original values. Raw JavaScript client calls return source values. Use `displayResult(value, resolveZone("BRT"))` from `time-display.mjs` for a localized JavaScript presentation.
@@ -196,6 +200,9 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `asyncSearch` | Run a heavy search in the background with `submit`, `status`, `result` and `delete`. See [Heavy queries](#heavy-queries). |
 | `analyzeTrace` | Supply `id` and optionally `kind`, `index`, `fields`, `top`, `limit`, and `offset`. |
 | `tracePage` | Supply `id`, `kind`, and optionally `index`, `size` (1–500), and the previous page’s `cursor`. |
+| `prepareMaintenance` | Dry run of a [maintenance operation](#cluster-maintenance). Returns the preview and a confirmation token. |
+| `executeMaintenance` | Run a previewed operation with its token. |
+| `manageTask` | Follow a maintenance task, or cancel a delete by query. |
 | `closeCursor` | Pass the cursor’s `pit` to release an unfinished read. |
 
 ## Cluster diagnostics
@@ -290,6 +297,35 @@ For anything longer, use `asyncSearch`:
 
 Elasticsearch keeps the search for `keepAliveMinutes` (default 30, maximum 1,440) in an internal index and then removes it. Passing the argument on `status` or `result` extends the expiry. A search belongs to the connection and credential that submitted it. Results are masked like those of `search`.
 
+## Cluster maintenance
+
+These tools change the cluster. They stay off until you add `ELASTICSEARCH_WRITE_ACCESS` to the connection in the configuration file. Grant only the operations you need, for example `"ELASTICSEARCH_WRITE_ACCESS": "forcemerge"`.
+
+| Operation | Arguments |
+| --- | --- |
+| `forcemerge` | `index`, and either `onlyExpungeDeletes` (default) or `maxNumSegments`. |
+| `delete_by_query` | `index`, `query`, `conflicts` (`abort` or `proceed`, required), and optionally `maxDocs` and `requestsPerSecond`. |
+| `put_pipeline` | `name` and the complete `definition`. |
+| `put_ilm_policy` | `name` and the complete `definition`, with `phases`. |
+
+1. **Preview.** `prepareMaintenance` changes nothing. It returns the concrete indices, matching document counts or the current and proposed definitions, warnings, and an `execute` object. `refused` lists each excluded index with the reason.
+2. **Approve.** Review the preview. Its token lasts 5 minutes, works once, and is bound to the connection, operation, targets and arguments. A server restart invalidates it.
+3. **Execute.** `executeMaintenance` takes the `execute` object unchanged, repeats every check, and starts the operation.
+4. **Follow.** Force merges and deletions run as tasks. Pass the returned `task` to `manageTask` with `operation: "status"`. A delete by query started by this server can be stopped with `operation: "cancel"`. Elasticsearch cannot cancel a force merge.
+
+The tools refuse:
+
+- Wildcards, aliases and data stream names at execution, and more than 20 indices per operation.
+- System and hidden indices, except backing indices of data streams.
+- An index with a force merge, delete by query or update by query already running on it. The check and the start are separate requests, so an operation started elsewhere in between is not detected.
+- Force merges on the write index of a data stream or alias, on indices whose shards are not all started, on a node whose disk use reached `FORCEMERGE_MAX_DISK_PERCENT`, or when the merge could push a node above 90%. The estimate counts one extra copy of the index, or two with `maxNumSegments`.
+- Deletions whose query matches every document.
+- Definitions that changed after the preview, are identical to the current one, or hold a masked value.
+
+A deletion never removes more documents than the preview counted. It frees disk space only when segments are merged. `onlyExpungeDeletes` rewrites segments in which more than 10% of the documents are deleted (`index.merge.policy.expunge_deletes_allowed`), so it may return less than the estimate.
+
+Saving a pipeline or policy replaces the whole definition. The response of an update includes `previousDefinition`, so you can restore it.
+
 ### Required privileges
 
 | Feature | Privilege |
@@ -300,9 +336,13 @@ Elasticsearch keeps the search for `keepAliveMinutes` (default 30, maximum 1,440
 | `segments`, `index_stats` | Index `monitor` |
 | `mappings`, `settings`, `resolve`, `data_streams`, `ilm_explain` | Index `view_index_metadata` |
 | `analyzeStorage` | Index `view_index_metadata` and `monitor`. Add index `read` for `breakdown` and cluster `monitor` for disk use and forecast. |
-| `ilm_policy` | Cluster `read_ilm` |
+| `prepareMaintenance` for `forcemerge` | Cluster `monitor`. Index `view_index_metadata` and `monitor`. |
+| `prepareMaintenance` for `delete_by_query` | Cluster `monitor`. Index `view_index_metadata` and `read`. |
+| `executeMaintenance` | The privileges of the preview, plus index `maintenance` (`forcemerge`), index `delete` (`delete_by_query`), cluster `manage_ingest_pipelines` (`put_pipeline`), or cluster `manage_ilm` with index `manage` on the managed indices (`put_ilm_policy`) |
+| `manageTask` | Cluster `monitor`, plus `cancel_task` to cancel |
+| `ilm_policy`, preview of `put_ilm_policy` | Cluster `read_ilm` |
 | `snapshots` | Cluster `read_slm` for policies and `monitor_snapshot` for snapshots. With only one of them, the response has that half and an `errors` entry. |
-| `ingest_pipelines` | Cluster `read_pipeline` |
+| `ingest_pipelines`, preview of `put_pipeline` | Cluster `read_pipeline` |
 
 ## Chat examples
 
@@ -489,6 +529,7 @@ node ./tests/diagnostics-test.mjs
 node ./tests/storage-test.mjs
 node ./tests/masking-test.mjs
 node ./tests/async-search-test.mjs
+node ./tests/maintenance-test.mjs
 ```
 
 ## Troubleshooting

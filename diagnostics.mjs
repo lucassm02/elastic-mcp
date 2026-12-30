@@ -97,15 +97,15 @@ async function ilmExplain({index = '*', onlyErrors = false, onlyManaged = false,
   return page(rows, max, 'indices');
 }
 
-export function taskSummary(task) {
-  return {id:task.node + ':' + task.id, action:task.action, description:clip(task.description), startedAt:iso(task.start_time_in_millis),
+export function taskSummary(task, max = 500) {
+  return {id:task.node + ':' + task.id, action:task.action, description:clip(task.description, max), startedAt:iso(task.start_time_in_millis),
     runningSeconds:Math.round(task.running_time_in_nanos / 1e6) / 1000, cancellable:task.cancellable, cancelled:task.cancelled,
     parent:task.parent_task_id, status:task.status};
 }
 export async function listTasks(actions) {
   const response = await es('GET', '/_tasks?detailed=true&group_by=none' + (actions ? '&actions=' + actionFilter(actions) : ''));
   const failures = [...(response.node_failures ?? []), ...(response.task_failures ?? [])];
-  return {failures, tasks:(response.tasks ?? []).map(taskSummary).sort((a, b) => b.runningSeconds - a.runningSeconds)};
+  return {failures, tasks:(response.tasks ?? []).map(t => taskSummary(t, Infinity)).sort((a, b) => b.runningSeconds - a.runningSeconds)};
 }
 export async function readTask(id) {
   const {completed, task, response, error} = await es('GET', taskPath(id));
@@ -115,7 +115,7 @@ async function tasks({id, actions, limit}) {
   const max = bounded(limit, 50, 1000);
   if (id !== undefined) return readTask(id);
   const found = await listTasks(actions);
-  return {...page(found.tasks, max, 'tasks'), ...(found.failures.length && {incomplete:'Some nodes did not answer: ' + found.failures.length})};
+  return {...page(found.tasks.map(t => ({...t, description:clip(t.description)})), max, 'tasks'), ...(found.failures.length && {incomplete:'Some nodes did not answer: ' + found.failures.length})};
 }
 
 async function segments({index, limit}) {

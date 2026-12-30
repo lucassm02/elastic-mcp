@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { setting, serviceUrl, activeConnection, withConnection, listConnections } from './config.mjs';
 import { errorDetail, privilegeHint } from './errors.mjs';
 
+// Identifies requests from this server in the task list and in Elasticsearch logs.
+export const clientId = 'elastic-mcp';
+
 // A per-call limit overrides ELASTICSEARCH_TIMEOUT_SECONDS.
 const callTimeout = new AsyncLocalStorage();
 function timeoutSeconds(value) {
@@ -25,6 +28,7 @@ async function request(service, method, path, body) {
   if (!base) throw Error('Configure ' + service + '_URL.');
   const url = serviceUrl(base);
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (service === 'ELASTICSEARCH') headers['X-Opaque-Id'] = clientId;
   if (service === 'KIBANA' && method !== 'GET') headers['kbn-xsrf'] = 'elastic-mcp';
   const key = setting(service + '_API_KEY');
   const user = setting(service + '_USER');
@@ -52,7 +56,7 @@ async function request(service, method, path, body) {
   }
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    const hint = service === 'ELASTICSEARCH' && res.status === 403 ? privilegeHint(path) : '';
+    const hint = service === 'ELASTICSEARCH' && res.status === 403 ? privilegeHint(path, method) : '';
     throw Object.assign(Error(service + ' HTTP ' + res.status + ' ' + errorDetail(detail, [key, password, headers.Authorization]) + hint), {status:res.status});
   }
   if (res.status === 204) return null;

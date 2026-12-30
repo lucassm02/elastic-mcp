@@ -5,6 +5,7 @@ import {withConnection, activeConnection, listConnections} from './config.mjs';
 import {investigate, getDependencies, analyzeDependencyImpact, modes} from './investigate.mjs';
 import {manageDashboard, manageRule} from './kibana-authoring.mjs';
 import {analyzeStorage} from './storage.mjs';
+import {prepareMaintenance, executeMaintenance, manageTask, operations as maintenanceOperations} from './maintenance.mjs';
 import {createMasker, annotateAggregations, stripAnnotations} from './masking.mjs';
 import {asyncSearch} from './async-search.mjs';
 import {displayResult, resolveZone, setTimeZone} from './time-display.mjs';
@@ -39,11 +40,21 @@ const timed = new Set([...masked,'analyzeStorage']);
 timed.delete('asyncSearch');
 const timeoutSeconds = {type:'integer',description:'Time limit for each Elasticsearch request, 5-300. Defaults to ELASTICSEARCH_TIMEOUT_SECONDS or 60.'};
 const unmasked = {type:'boolean',description:'Return credentials and personal data unmasked. Use only when the user asks for the original values.'};
-function tool(name, description, properties, required = [], readOnlyHint = true) {
+function tool(name, description, properties, required = [], readOnlyHint = true, hints = {}) {
   if (masked.has(name)) properties = {...properties,unmasked};
   if (timed.has(name)) properties = {...properties,timeoutSeconds};
-  return {name, description, inputSchema:{type:'object',properties:{timeZone,...properties},required,additionalProperties:false},annotations:{readOnlyHint}};
+  return {name, description, inputSchema:{type:'object',properties:{timeZone,...properties},required,additionalProperties:false},annotations:{readOnlyHint,...hints}};
 }
+const maintenanceInputs = {
+  operation:oneOf(...maintenanceOperations),
+  onlyExpungeDeletes:{type:'boolean',description:'forcemerge: rewrite only segments with many deleted documents. Default when maxNumSegments is absent.'},
+  maxNumSegments:{type:'integer',description:'forcemerge: merge down to this many segments. Needs more temporary disk space.'},
+  query:{type:'object',description:'delete_by_query: documents to delete. Queries that match everything are refused.'},
+  conflicts:{type:'string',enum:['abort','proceed'],description:'delete_by_query: required. abort stops at the first version conflict, proceed skips conflicting documents.'},
+  maxDocs:{type:'integer',description:'delete_by_query: maximum documents to delete.'},requestsPerSecond:{type:'number',description:'delete_by_query: throttle in documents per second.'},
+  name:{type:'string',description:'put_pipeline and put_ilm_policy: exact name.'},definition:{type:'object',description:'put_pipeline and put_ilm_policy: the complete definition. It replaces the current one.'}
+};
+const taskReference = {type:'object',description:'The task object returned by executeMaintenance.',properties:{id:string,connection:string},required:['id','connection']};
 const catalog = [
   tool('listConnections','List the configured cluster connections with their URLs, Kibana space and write access. Credentials are never returned. Every other tool uses the one marked active, which the user sets in the configuration file.',{}),
   tool('setTimeZone','Change the display time zone for this session, or use scope=profile to save the user default across restarts.',{timeZone,scope:oneOf('session','profile')},['timeZone'],false),
@@ -72,7 +83,12 @@ const catalog = [
     sampleDocuments:{type:'integer',description:'Approximate documents to sample, 100-50000. Defaults to 2000. Larger samples take longer.'},
     since:{type:'string',description:'Start of the sampled window, ISO 8601 or date math.'},until:string,query:{type:'object',description:'Query DSL filter for the sample.'},
     save:{type:'boolean',description:'Record this measurement in the user home directory for later comparison and forecast.'},
-    compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false),
+    compareWith:{type:'string',description:'previous, oldest, or an ISO 8601 timestamp.'}},[],false,{destructiveHint:false}),
+  tool('prepareMaintenance','Dry run for a cluster maintenance operation: force merge, delete by query, or create/update an ingest pipeline or ILM policy. Changes nothing. Returns the concrete indices, document counts, current and proposed definitions, warnings, and an execute object with a confirmation token valid for 5 minutes. Requires ELASTICSEARCH_WRITE_ACCESS.',{
+    ...maintenanceInputs,index:{type:'string',description:'forcemerge and delete_by_query: index or data stream pattern to resolve.'}},['operation']),
+  tool('executeMaintenance','Run the operation previewed by prepareMaintenance. Show the preview to the user and get approval first, then pass its execute object unchanged. Refused without a valid token, with wildcards, or when the cluster no longer passes the checks. Deletions and force merges cannot be undone.',{
+    ...maintenanceInputs,indices:{type:'array',items:string,description:'Concrete index names from the preview.'},confirmationToken:string},['operation','confirmationToken'],false,{destructiveHint:true,idempotentHint:false}),
+  tool('manageTask','Follow a task started by executeMaintenance, or cancel a delete by query. Force merges cannot be cancelled.',{operation:oneOf('status','cancel'),task:taskReference},['operation','task'],false,{destructiveHint:false}),
   tool('kibana','Read Kibana resources in a space. Use rule_types, connectors and library items to prepare alert rules and dashboards. Supply id for one item.',{resource:oneOf('status','spaces','data_views','data_view','dashboards','dashboard','rules','rule','rule_types','connectors','library'),space:string,id:string,page:integer,perPage:integer},['resource']),
   tool('search','Run a Query DSL search with filters, aggregations, and field selection. Reduce size or narrow _source for large results.',{index:string,body:{type:'object'}},['index','body']),
   tool('asyncSearch','Run a heavy Query DSL search in the background. submit returns a search object; pass it to status, result, and delete. Delete the search when done, or to cancel it.',{
@@ -97,7 +113,7 @@ async function dispatch(req) {
     case 'tools/call': {
       const {name,arguments:args = {}} = req.params || {};
       if (!catalog.some(t => t.name === name)) throw Error('Ferramenta desconhecida.');
-      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,setTimeZone,listConnections}[name] ?? elastic[name];
+      const handler = {investigate,getDependencies,analyzeDependencyImpact,manageDashboard,manageRule,analyzeStorage,asyncSearch,prepareMaintenance,executeMaintenance,manageTask,setTimeZone,listConnections}[name] ?? elastic[name];
       const run = async () => {
         const zone=resolveZone(args.timeZone);
         const {unmasked:optOut,timeoutSeconds:limit,...input}=args;

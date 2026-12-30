@@ -33,3 +33,5 @@ jobs:
         run: node tests/masking-test.mjs
       - name: Test async search and timeouts
         run: node tests/async-search-test.mjs
+      - name: Test cluster maintenance
+        run: node tests/maintenance-test.mjs
