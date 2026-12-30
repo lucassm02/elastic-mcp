@@ -1,4 +1,5 @@
 import { setting, serviceUrl, activeConnection, withConnection, listConnections } from './config.mjs';
+import { errorDetail, privilegeHint } from './errors.mjs';
 
 const defaultIndices = () => setting('APM_INDICES') || 'traces-apm*,apm-*,logs-*';
 
@@ -31,22 +32,14 @@ async function request(service, method, path, body) {
   }
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    throw Error(service + ' HTTP ' + res.status + ' ' + (detail.error?.type || detail.message || ''));
+    const hint = service === 'ELASTICSEARCH' && res.status === 403 ? privilegeHint(path) : '';
+    throw Object.assign(Error(service + ' HTTP ' + res.status + ' ' + errorDetail(detail, [key, password, headers.Authorization]) + hint), {status:res.status});
   }
   return res.status === 204 ? null : res.json();
 }
 export const es = (method, path, body) => request('ELASTICSEARCH', method, path, body);
 export {field, durationMs, defaultIndices, setting, activeConnection, withConnection, listConnections};
-export function inspect({resource, index = '*'}) {
-  const idx = indexPath(index);
-  const routes = new Map(Object.entries({
-    health: '/_cluster/health', cluster_settings: '/_cluster/settings?flat_settings=true',
-    indices: '/_cat/indices/' + idx + '?format=json', mappings: '/' + idx + '/_mapping',
-    settings: '/' + idx + '/_settings?flat_settings=true', resolve: '/_resolve/index/' + idx
-  }));
-  if (!routes.has(resource)) throw Error('Recurso de inspeção desconhecido.');
-  return es('GET', routes.get(resource));
-}
+export {inspect} from './diagnostics.mjs';
 export function segment(x) {
   if (typeof x !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(x)) throw Error('Invalid resource or space ID.');
   return x;

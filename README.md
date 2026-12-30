@@ -81,7 +81,7 @@ A file without `connections`, with the properties at the top level, keeps workin
 
 The file stores credentials in plain text. Restrict access to your user account. Point `ELASTIC_MCP_CONFIG` at another file to change its location. With a single connection, you can also set the properties as environment variables for the MCP process, and they take precedence over the file. With `connections`, URLs, credentials, space and write access come only from the selected entry; `APM_INDICES` and `DISPLAY_TIME_ZONE` can still be set as environment variables or at the top level of the file. For basic authentication, replace the relevant API key with `ELASTICSEARCH_USER` and `ELASTICSEARCH_PASSWORD` or `KIBANA_USER` and `KIBANA_PASSWORD`. For a private certificate authority, set `NODE_EXTRA_CA_CERTS` in the Node.js environment before startup.
 
-Grant `read` and `view_index_metadata` on the indices you want to inspect. Cluster inspection and CAT indices may require `monitor` privileges on the cluster and indices. Kibana access depends on the space and resource privileges. Set `APM_INDICES` to include your deployment’s data streams and aliases, including application logs correlated by `trace.id`.
+Grant `read` and `view_index_metadata` on the indices you want to inspect. Cluster inspection and CAT indices may require `monitor` privileges on the cluster and indices. [Required privileges](#required-privileges) lists what each feature needs. Kibana access depends on the space and resource privileges. Set `APM_INDICES` to include your deployment’s data streams and aliases, including application logs correlated by `trace.id`.
 
 ## Space, write access, and display time zone
 
@@ -188,13 +188,49 @@ Defaults are the ten slowest spans and up to 100 sequence rows. Set `limit: 0` f
 | `investigate` | Run one of the 23 investigation modes below. Returns the executed query, coverage, and results. |
 | `getDependencies` | Find callers, destinations, and paths, with examples of outgoing calls and receiving transactions. |
 | `analyzeDependencyImpact` | Compare dependency edges across periods and relate downstream failures to entry transaction outcomes. |
-| `inspect` | Choose `health`, `indices`, `resolve`, `mappings`, `settings`, or `cluster_settings` as the `resource`. Use `index` to narrow index operations. |
+| `inspect` | Choose a `resource` from [Cluster diagnostics](#cluster-diagnostics). Use `index` to narrow index operations and `name` for policies, pipelines, repositories and nodes. |
 | `kibana` | Choose `status`, `spaces`, `data_views`, `data_view`, `rules`, `rule`, `rule_types`, `connectors`, `dashboards`, `dashboard`, or `library`. Pass `id` for one resource and `space` to override the default. For rules, dashboard lists and library items, use `page` and `perPage` (default 20, maximum 100). |
 | `logs` | Filter by `index`, `since`, `until`, `service`, `text`, and `size`. |
 | `search` | Pass an `index` and a Query DSL `body`. Select fields with `_source` and summarize results with `aggs`. |
 | `analyzeTrace` | Supply `id` and optionally `kind`, `index`, `fields`, `top`, `limit`, and `offset`. |
 | `tracePage` | Supply `id`, `kind`, and optionally `index`, `size` (1–500), and the previous page’s `cursor`. |
 | `closeCursor` | Pass the cursor’s `pit` to release an unfinished read. |
+
+## Cluster diagnostics
+
+`inspect` only reads. Lists return `total`, `returned` and `truncated`, and accept `limit`.
+
+| `resource` | What it returns |
+| --- | --- |
+| `health`, `cluster_settings`, `resolve`, `mappings`, `settings` | The Elasticsearch response as is. |
+| `allocation` | Disk used, available, total and percent per node, with cluster totals. |
+| `indices` | One row per index with exact sizes in bytes. Choose `columns` (named as in `_cat/indices`) and `sort`, such as `docs.deleted:desc`. Returns the 100 largest by default. |
+| `ilm_policy` | Phases, `deleteAfter` (retention) and usage per policy. Filter with `name`. |
+| `ilm_explain` | Current phase, step and error per index. Use `onlyErrors` or `onlyManaged`. |
+| `tasks` | Running tasks, longest first. Filter with `actions`, such as `*byquery,*forcemerge*`, or pass `id` for one task. |
+| `segments` | Segment count, deleted documents and largest segments on primary shards. Requires `index`. |
+| `index_stats` | Documents, size, indexing, search and merge counters per index. |
+| `node_stats` | CPU, heap, filesystem and I/O per node. |
+| `snapshots` | SLM policies and the latest snapshots. Use `name` to select a repository. |
+| `ingest_pipelines` | Pipelines and their processors. An exact `name` returns the full definition. |
+| `data_streams` | ILM policy, generation, backing index count and write index. |
+
+`indices` returns `{total, returned, truncated, sort, sizes, indices}`. Earlier versions returned a bare array with rounded sizes. Row fields keep the `_cat/indices` names.
+
+Failed requests include the reason, root cause, shard failures and Painless `script_stack` sent by Elasticsearch, limited to about 2,000 characters. A 403 also names the privilege that is probably missing.
+
+### Required privileges
+
+| Feature | Privilege |
+| --- | --- |
+| Searches, logs, traces and investigations | Index `read` |
+| `health`, `cluster_settings`, `allocation`, `tasks`, `node_stats` | Cluster `monitor` |
+| `indices` | Cluster `monitor` and index `monitor` |
+| `segments`, `index_stats` | Index `monitor` |
+| `mappings`, `settings`, `resolve`, `data_streams`, `ilm_explain` | Index `view_index_metadata` |
+| `ilm_policy` | Cluster `read_ilm` |
+| `snapshots` | Cluster `read_slm` for policies and `monitor_snapshot` for snapshots. With only one of them, the response has that half and an `errors` entry. |
+| `ingest_pipelines` | Cluster `read_pipeline` |
 
 ## Chat examples
 
@@ -371,12 +407,13 @@ console.log({ complete, coverage });
 
 ### Run the tests
 
-From the project root, run the three suites. The first exercises every investigation mode against simulated Elasticsearch responses. The second starts the MCP process over stdio and uses a temporary loopback HTTP server. The third covers the setup command and multiple connections. All use test data.
+From the project root, run the suites. The first exercises every investigation mode against simulated Elasticsearch responses. The second starts the MCP process over stdio and uses a temporary loopback HTTP server. The third covers the setup command and multiple connections. The others cover one feature each. All use test data and never contact a real cluster.
 
 ```powershell
 node ./tests/investigation-test.mjs
 node ./tests/test-elastic.mjs
 node ./tests/config-test.mjs
+node ./tests/diagnostics-test.mjs
 ```
 
 ## Troubleshooting
@@ -384,7 +421,7 @@ node ./tests/config-test.mjs
 | Symptom | What to check |
 | --- | --- |
 | The MCP client connects, but the first query asks for a URL | Run `elastic-mcp list` as the user running the client to see the file in use, then `elastic-mcp test`. |
-| HTTP 401 or 403 | Check the credential for the requested service, its expiration, and index or space privileges. If cluster monitoring is restricted, try a search on an authorized index. |
+| HTTP 401 or 403 | Check the credential for the requested service, its expiration, and index or space privileges. See [Required privileges](#required-privileges). If cluster monitoring is restricted, try a search on an authorized index. |
 | Connection or certificate failure | Check the VPN, host, port, proxy prefix, and CA. The server accepts remote HTTPS and loopback HTTP. |
 | Documents are returned but there are no spans | Inspect `_source` with `tracePage`. Check `processor.event`, APM index patterns, and `transaction.sampled`. Use `search` with the actual field names for custom schemas. |
 | A transaction query returns a missing parent | Repeat the lookup by `trace.id` to include the calling service. Check index coverage and retention if the parent is still missing. |

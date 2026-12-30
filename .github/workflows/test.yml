@@ -25,3 +25,5 @@ jobs:
         run: node test-elastic.mjs
       - name: Test setup and multiple connections
         run: node tests/config-test.mjs
+      - name: Test cluster diagnostics
+        run: node tests/diagnostics-test.mjs

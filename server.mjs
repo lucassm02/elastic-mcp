@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import * as elastic from './elastic.mjs';
+import {inspectResources} from './diagnostics.mjs';
 import {withConnection, activeConnection, listConnections} from './config.mjs';
 import {investigate, getDependencies, analyzeDependencyImpact, modes} from './investigate.mjs';
 import {manageDashboard, manageRule} from './kibana-authoring.mjs';
@@ -44,7 +45,15 @@ const catalog = [
   tool('getDependencies','Explore callers and direct or indirect dependency paths. Use service and operation to select entry transactions, origin and destination to navigate the graph, and aliases for equivalent names.',investigationInputs),
   tool('analyzeDependencyImpact','Compare dependency edges and entry outcomes over time. Filter by destination and select a window and reference period to inspect changes, candidate retries, and fallbacks.',investigationInputs),
   tool('analyzeTrace','Analyze all matching documents by trace.id or transaction.id. Returns the longest spans in milliseconds and a chronological sequence with parentId links. Select extra metadata with fields. Pass nextOffset as offset to continue.',{id:string,kind:oneOf('trace','transaction'),index:string,top:integer,offset:integer,limit:integer,fields:{type:'array',items:string}},['id']),
-  tool('inspect','Inspect cluster health, indices, aliases, mappings, and settings.',{resource:oneOf('health','indices','resolve','settings','mappings','cluster_settings'),index:string},['resource']),
+  tool('inspect','Inspect the cluster (read only): health, disk allocation, indices with exact byte sizes, ILM policies and progress, tasks, segments, index and node statistics, snapshots, ingest pipelines, data streams, aliases, mappings, and settings. Lists report total and truncated.',{
+    resource:oneOf(...inspectResources),
+    index:{type:'string',description:'Index, alias or data stream pattern for index-level resources and data_streams. Required for segments.'},
+    name:{type:'string',description:'ILM policy, ingest pipeline, snapshot repository or node name. An exact pipeline name returns its full definition.'},
+    id:{type:'string',description:'Task ID (node:number) for tasks.'},
+    actions:{type:'string',description:'Task action filter with wildcards, for example *byquery,*forcemerge*.'},
+    columns:{type:'array',items:string,description:'Columns for indices, named as in _cat/indices.'},
+    sort:{type:'string',description:'Order for indices as column:asc or column:desc. Defaults to store.size:desc.'},
+    limit:integer,onlyErrors:{type:'boolean',description:'ilm_explain: only indices with an ILM error.'},onlyManaged:{type:'boolean',description:'ilm_explain: only indices managed by ILM.'}},['resource']),
   tool('kibana','Read Kibana resources in a space. Use rule_types, connectors and library items to prepare alert rules and dashboards. Supply id for one item.',{resource:oneOf('status','spaces','data_views','data_view','dashboards','dashboard','rules','rule','rule_types','connectors','library'),space:string,id:string,page:integer,perPage:integer},['resource']),
   tool('search','Run a Query DSL search with filters, aggregations, and field selection. Reduce size or narrow _source for large results.',{index:string,body:{type:'object'}},['index','body']),
   tool('logs','Read logs by time range, service, and phrase in message. Defaults to the last 15 minutes.',{index:string,since:string,until:string,service:string,text:string,size:integer}),
